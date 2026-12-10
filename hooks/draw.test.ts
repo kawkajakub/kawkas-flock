@@ -1,0 +1,173 @@
+import { expect, test } from 'claude-code/testing'
+import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
+import { COSTUME_KEYS } from './keys'
+import { COSTUME_COLOR } from './costumes'
+import { headerSvg, lineSvg, rowSvg } from './draw'
+
+const AT = 1_000_000
+const STATES: readonly BirdState[] = ['running', 'done', 'failed', 'planned']
+
+const row = (costume: CostumeKey | null, state: BirdState, over: Partial<RowView> = {}): RowView => ({
+  key: 'k', state, costume, endedAt: state === 'done' ? AT - 500 : undefined,
+  title: 'Szukam źródeł do odcinka', costumeName: 'Detektyw', meta: 'Opus 5.5 · średni', pct: .4, steps: '3/5',
+  note: '', ctxPct: 34, tokens: '120k', cost: '≈$0.42', time: '2:15', statusWord: 'pracuje', ...over,
+})
+
+const line = (birds: BirdView[], segments: SegmentView[], over: Partial<LineView> = {}): LineView => ({
+  birds, hiddenBirds: 0, planned: 1, segments, percent: 61, isRunning: true, isFinished: false, isOpen: false,
+  summary: '', ...over,
+})
+
+const segOf = (b: BirdView): SegmentView | null =>
+  b.costume && b.state !== 'planned' ? { costume: b.costume, state: b.state as RunStatus, pct: .5 } : null
+
+const clean = (s: string) => {
+  expect(s).toStartWith('<svg')
+  expect(s).toEndWith('</svg>')
+  expect(s.includes('NaN')).toBe(false)
+  expect(s.includes('undefined')).toBe(false)
+  expect(s.includes('[object')).toBe(false)
+  expect(s.includes('<script')).toBe(false)
+}
+
+/** The same drawing, with its phase delays blanked out. */
+const shape = (s: string) => s.replace(/animation-delay:-\d+ms/g, 'D').replace(/--d:-\d+ms/g, 'D')
+
+test('every costume in every state draws a clean row under budget', () => {
+  for (const k of COSTUME_KEYS) for (const st of STATES) for (const pct of [.4, null, 1, 0]) for (const w of [360, 600, 900]) {
+    const s = rowSvg(row(k, st, { pct }), w, AT)
+    clean(s)
+    expect(s.length).toBeLessThanOrEqual(14_000)
+  }
+})
+
+test('a line of 8 birds stays under budget, open and closed', () => {
+  const birds: BirdView[] = COSTUME_KEYS.slice(0, 8).map((costume, i) => ({ costume, state: (['running', 'done', 'failed'] as const)[i % 3] ?? 'running', endedAt: AT - 300 }))
+  const segs = birds.map(segOf).filter((s): s is SegmentView => !!s)
+  for (const isOpen of [false, true]) for (const w of [360, 600, 1200]) {
+    const s = lineSvg(line(birds, segs, { isOpen }), w, AT, { chevron: true })
+    clean(s)
+    expect(s.length).toBeLessThanOrEqual(60_000)
+  }
+  // every costume walking at once, pattern unknown
+  const all: BirdView[] = COSTUME_KEYS.slice(0, 8).map(costume => ({ costume, state: 'running' }))
+  const s = lineSvg(line(all, all.map(b => ({ costume: b.costume as CostumeKey, state: 'running', pct: null }))), 1200, AT)
+  clean(s)
+  expect(s.length).toBeLessThanOrEqual(60_000)
+})
+
+test('each costume draws in the line in each state', () => {
+  for (const k of COSTUME_KEYS) for (const st of STATES) {
+    const b: BirdView = { costume: st === 'planned' ? null : k, state: st, endedAt: AT - 100 }
+    const seg = segOf(b)
+    clean(lineSvg(line([b], seg ? [seg] : []), 480, AT, { chevron: true }))
+  }
+})
+
+test('the header stays under budget and puts +N first', () => {
+  const h: HeaderView = { title: 'Odcinek 3 — montaż', cost: '≈$1.27', tokens: '412k tokenów', time: '6:40', hiddenRows: 2 }
+  const s = headerSvg(h, 600)
+  clean(s)
+  expect(s.length).toBeLessThanOrEqual(3_000)
+  expect(s).toContain('+2 · ≈$1.27 · 412k tokenów · 6:40')
+  expect(headerSvg({ ...h, hiddenRows: 0 }, 600).includes('+0')).toBe(false)
+})
+
+test('text is escaped for XML', () => {
+  const evil = '<script>&"x\''
+  const r = rowSvg(row('pirat', 'running', { title: evil, meta: evil, costumeName: evil, steps: evil }), 900, AT)
+  clean(r)
+  expect(r).toContain('&lt;script&gt;&amp;&quot;')
+  const h = headerSvg({ title: evil, cost: evil, tokens: '', time: '', hiddenRows: 0 }, 600)
+  clean(h)
+  expect(h).toContain('&lt;script&gt;&amp;&quot;')
+})
+
+test('a planned row draws no costume colour and a dashed bar', () => {
+  const colors = Object.values(COSTUME_COLOR)
+  for (const k of [...COSTUME_KEYS, null]) {
+    const s = rowSvg(row(k, 'planned', { costumeName: 'śpi', meta: 'Z3', statusWord: 'czeka' }), 600, AT)
+    for (const c of colors) expect(s.includes(c)).toBe(false)
+    expect(s).toContain('stroke-dasharray="3 3"')
+    expect(s).toContain('czeka')
+  }
+})
+
+test('a failed row carries the grey filter', () => {
+  for (const k of COSTUME_KEYS) {
+    const s = rowSvg(row(k, 'failed', { statusWord: 'nie wyszło' }), 600, AT)
+    expect(s).toContain('class="gray"')
+    expect(s).toContain('.gray{filter:grayscale(1);opacity:.55}')
+    expect(s).toContain('nie wyszło')
+  }
+})
+
+test('the cuckoo plays once, only while fresh', () => {
+  const fresh = rowSvg(row('czar', 'done', { endedAt: AT - 500 }), 600, AT)
+  expect(fresh).toContain('kw end')
+  expect(fresh).toContain('--d:-500ms')
+  expect(fresh).toContain('@keyframes kw-pop')
+  const old = rowSvg(row('czar', 'done', { endedAt: AT - 5000 }), 600, AT)
+  expect(old.includes('kw end')).toBe(false)
+  expect(old.includes('@keyframes')).toBe(false)
+})
+
+test('nothing animates when no bird runs and no done is fresh', () => {
+  const birds: BirdView[] = [
+    { costume: 'rycerz', state: 'done', endedAt: AT - 10_000 },
+    { costume: 'pszcz', state: 'failed', endedAt: AT - 10_000 },
+    { costume: null, state: 'planned' },
+  ]
+  const segs: SegmentView[] = [{ costume: 'rycerz', state: 'done', pct: 1 }, { costume: 'pszcz', state: 'failed', pct: .3 }]
+  const strs = [
+    lineSvg(line(birds, segs, { isRunning: false }), 600, AT, { chevron: true }),
+    rowSvg(row('rycerz', 'done', { endedAt: AT - 10_000 }), 600, AT),
+    rowSvg(row('pszcz', 'failed'), 600, AT),
+    rowSvg(row(null, 'planned'), 600, AT),
+  ]
+  for (const s of strs) {
+    expect(s.includes('@keyframes')).toBe(false)
+    expect(s.includes('animation')).toBe(false)
+  }
+})
+
+test('the same arguments give the same string; another time changes only delays', () => {
+  const birds: BirdView[] = COSTUME_KEYS.map(costume => ({ costume, state: 'running' }))
+  const segs: SegmentView[] = birds.map(b => ({ costume: b.costume as CostumeKey, state: 'running', pct: .3 }))
+  const a = lineSvg(line(birds, segs), 900, AT, { chevron: true })
+  expect(lineSvg(line(birds, segs), 900, AT, { chevron: true })).toBe(a)
+  const b = lineSvg(line(birds, segs), 900, AT + 1234, { chevron: true })
+  expect(b === a).toBe(false)
+  expect(shape(b)).toBe(shape(a))
+  for (const k of COSTUME_KEYS) {
+    const r1 = rowSvg(row(k, 'running'), 600, AT), r2 = rowSvg(row(k, 'running'), 600, AT + 777)
+    expect(shape(r2)).toBe(shape(r1))
+    const d1 = rowSvg(row(k, 'done', { endedAt: AT - 200 }), 600, AT), d2 = rowSvg(row(k, 'done', { endedAt: AT - 200 }), 600, AT + 900)
+    expect(shape(d2)).toBe(shape(d1))
+  }
+})
+
+test('a narrow line moves the birds that do not fit into +N', () => {
+  const birds: BirdView[] = COSTUME_KEYS.slice(0, 8).map(costume => ({ costume, state: 'running' }))
+  const s = lineSvg(line(birds, [], { planned: 1, hiddenBirds: 2 }), 300, AT)
+  // 0.45 x 300 = 135 px -> 4 birds; 4 more + 2 hidden + 1 planned
+  expect(s).toContain('>+7<')
+  expect(lineSvg(line(birds.slice(0, 1), [], { planned: 0 }), 600, AT).includes('>+')).toBe(false)
+})
+
+test('bad input still draws', () => {
+  const junk = { birds: [{ costume: 'nope', state: 7 }, null, 'x'], segments: [{ costume: {}, pct: NaN }], percent: 'x' } as unknown as LineView
+  clean(lineSvg(junk, NaN, NaN, { chevron: true }))
+  clean(rowSvg({ title: { a: 1 }, costume: 'zzz', state: 'running', pct: Infinity } as unknown as RowView, -5, NaN))
+  clean(rowSvg({} as RowView, 600, AT))
+  clean(headerSvg({} as HeaderView, 0))
+  const long = 'ą'.repeat(500)
+  expect(rowSvg(row('masz', 'running', { title: long }), 900, AT).includes('ą'.repeat(121))).toBe(false)
+})
+
+test('sprite paths hold whole pixels only', () => {
+  const birds: BirdView[] = COSTUME_KEYS.slice(0, 8).map(costume => ({ costume, state: 'running' }))
+  for (const s of [lineSvg(line(birds, []), 777, AT), ...COSTUME_KEYS.map(k => rowSvg(row(k, 'running', { pct: .37 }), 613, AT))]) {
+    for (const m of s.matchAll(/<path fill="[^"]+"(?: opacity="[^"]+")? d="([^"]+)"/g)) expect(m[1]).toMatch(/^(M-?\d+ -?\d+h-?\d+v-?\d+h-?\d+z)+$/)
+  }
+})
