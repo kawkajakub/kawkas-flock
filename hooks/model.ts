@@ -48,7 +48,9 @@ const isCostume = (v: unknown): v is CostumeKey => typeof v === 'string' && COST
 const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
 // ---- cost, window, names and formats
-// Adapted from savvy-progress (MIT, johnnyvizz), unchanged; list prices as of 2026-10-10.
+// Structure adapted from savvy-progress (MIT, johnnyvizz). Prices: the official Claude list prices
+// (global routing; no batch, fast-mode or US-only multipliers) from
+// https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-10.
 
 // USD per million tokens: input, output, cache read, cache write. The first row that
 // matches a model id wins, so a release sits above its family.
@@ -58,9 +60,12 @@ const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, 
 type Price = [input: number, output: number, cacheRead: number, cacheWrite: number]
 
 const PRICES: [RegExp, Price][] = [
+  [/(fable|mythos)-5-2(?!\d)/, [8, 40, 0.2, 16]],
   [/(fable|mythos)-5-1/, [10, 50, 0.25, 20]],
   [/fable|mythos/, [10, 50, 1, 20]],
   [/opus-5-5/, [4, 20, 0.2, 8]],
+  // Retired Opus 4.1 and Opus 4 ('opus-4' with no minor version after it; a date such as -20250514 is not one).
+  [/opus-4-1(?!\d)|opus-4(?!-\d{1,2}(?!\d))/, [15, 75, 1.5, 30]],
   [/opus/, [5, 25, 0.5, 10]],
   [/sonnet-5-5/, [2, 10, 0.1, 4]],
   [/sonnet-5/, [2, 10, 0.2, 4]],

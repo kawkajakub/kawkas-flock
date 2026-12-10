@@ -211,6 +211,15 @@ test('reported: steps clamped, note clipped, unknown agent not matched', () => {
 
 const TURN: Usage = { input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 2e6, cache_creation_input_tokens: 1e6 }
 const PRICED: readonly (readonly [model: string, shown: string])[] = [
+  ['claude-fable-5-2', '$64.4'], // 8 + 40 + 2 × 0.20 + 16
+  ['claude-mythos-5-2', '$64.4'],
+  ['claude-opus-4-1', '$123.0'], // 15 + 75 + 2 × 1.50 + 30
+  ['claude-opus-4-1-20250805', '$123.0'],
+  ['claude-opus-4', '$123.0'],
+  ['claude-opus-4-20250514', '$123.0'],
+  ['claude-opus-4-5', '$41.0'], // 5 + 25 + 2 × 0.50 + 10: Opus 4.5 is not Opus 4
+  ['claude-opus-4-5-20251101', '$41.0'],
+  ['claude-opus-4-6', '$41.0'],
   ['claude-fable-5-1', '$80.5'],
   ['claude-fable-5', '$82.0'],
   ['claude-opus-5-5', '$32.4'],
