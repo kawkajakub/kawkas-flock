@@ -3,7 +3,7 @@
 // in as `at`; it only sets animation delays (phase lock), so a re-created SVG continues where the old one was.
 import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
 import { BASE, BP, FAILTILE, YEL, addRuns, costumeOf, inkSvg, runs } from './costumes'
-import type { Costume, Ink } from './costumes'
+import type { BarGeo, Costume, Ink } from './costumes'
 
 export const LINE_H = 40
 export const ROW_H = 38
@@ -52,12 +52,22 @@ const fitText = (s: string, size: number, maxW: number): string => {
 
 // ---- one drawing's context: what it uses, so its <style> and <defs> hold only that ----
 
+/**
+ * How big a costume bar is drawn: `u` px per cell of the bar pattern, `cu` px per cell of the tip, `h` the bar's
+ * height. The band's bars are 10 px tall at 2 px cells; the pane's are half as tall, the pattern at 1 px cells and
+ * the tip kept at 2 px so it stays readable, centred on the thinner bar.
+ */
+export type Geo = BarGeo
+export const THICK: Geo = { u: 2, cu: 2, h: 10 }
+export const THIN: Geo = { u: 1, cu: 2, h: 5 }
+
 type Ctx = {
   at: number
   /** Animation classes in use (keys of LOOPS, plus 'end', 'kw', 'gray'). */
   used: Set<string>
-  pats: Set<CostumeKey>
-  flows: Set<CostumeKey>
+  /** Bar patterns in use, as `${u}:${costume}`. */
+  pats: Set<string>
+  flows: Set<string>
   trk: boolean
   /** Something runs or a cuckoo plays: only then do the idle ornaments (stars, zz, twitch) move. */
   live: boolean
@@ -153,13 +163,15 @@ const style = (cx: Ctx, classes: readonly string[]): string => {
     for (const k of ['kw-pop', 'kw-bu', 'kw-bl', 'cf']) kfs.add(k)
   }
   let flows = ''
-  for (const k of cx.flows) {
+  for (const uk of cx.flows) {
+    const [u, k] = splitPat(uk)
     const c = costumeOf(k)
     if (!c || !c.bar.dir) continue
     const n = c.bar.rows[0]?.length ?? 1
     const ms = Math.round(n * (c.bar.spd ?? .1) * 1000)
-    flows += `.f-${k}{animation:f-${k} ${ms}ms steps(${n}) infinite;animation-delay:-${phase(cx.at, ms)}ms}` +
-      `@keyframes f-${k}{to{transform:translateX(${c.bar.dir * n * 2}px)}}`
+    const id = patId('f', u, k)
+    flows += `.${id}{animation:${id} ${ms}ms steps(${n}) infinite;animation-delay:-${phase(cx.at, ms)}ms}` +
+      `@keyframes ${id}{to{transform:translateX(${c.bar.dir * n * u}px)}}`
   }
   for (const k of kfs) out += `@keyframes ${k}{${KF[k]}}`
   out += flows
@@ -170,13 +182,22 @@ const style = (cx: Ctx, classes: readonly string[]): string => {
 const TRACK = (id: string, a: string, b: string): string =>
   `<pattern id="${id}" patternUnits="userSpaceOnUse" width="4" height="4"><path fill="${a}" d="M0 0h4v4h-4z"/><path fill="${b}" d="M0 0h2v2h-2zM2 2h2v2h-2z"/></pattern>`
 
+/** `${u}:${costume}` back into its parts. */
+const splitPat = (uk: string): [1 | 2, string] => {
+  const i = uk.indexOf(':')
+  return [uk.slice(0, i) === '1' ? 1 : 2, uk.slice(i + 1)]
+}
+/** The id of a costume's pattern (`p`) or flow (`f`) at `u` px per cell: the 2 px ones keep their old names. */
+const patId = (kind: 'p' | 'f', u: 1 | 2, k: string): string => (u === 2 ? `${kind}-${k}` : `${kind}${u}-${k}`)
+
 const defs = (cx: Ctx): string => {
   let d = cx.trk ? TRACK('trkL', '#E6E3DA', '#EDEAE2') + TRACK('trkD', '#33322E', '#3A3935') : ''
-  for (const k of cx.pats) {
+  for (const uk of cx.pats) {
+    const [u, k] = splitPat(uk)
     const c = costumeOf(k)
     if (!c) continue
-    const w = (c.bar.rows[0]?.length ?? 1) * 2, h = c.bar.rows.length * 2
-    d += `<pattern id="p-${k}" patternUnits="userSpaceOnUse" width="${w}" height="${h}">${runs(c.bar.rows, c.bar.pal, 0, 0, 2)}</pattern>`
+    const w = (c.bar.rows[0]?.length ?? 1) * u, h = c.bar.rows.length * u
+    d += `<pattern id="${patId('p', u, k)}" patternUnits="userSpaceOnUse" width="${w}" height="${h}">${runs(c.bar.rows, c.bar.pal, 0, 0, u)}</pattern>`
   }
   return d ? `<defs>${d}</defs>` : ''
 }
@@ -255,65 +276,73 @@ const jackdaw = (cx: Ctx, x: number, y: number, c: Costume | null, pose: Pose, t
 // ---- bars ----
 
 /** The pattern of costume `k` filling [0, fw], flowing (CSS steps translate inside a clip) while it runs. */
-const fill = (cx: Ctx, k: CostumeKey, c: Costume, fw: number, flowing: boolean): string => {
+const fill = (cx: Ctx, k: CostumeKey, c: Costume, fw: number, flowing: boolean, g: Geo = THICK): string => {
   if (fw <= 0) return ''
-  cx.pats.add(k)
-  if (!flowing || !c.bar.dir) return `<rect width="${fw}" height="10" fill="url(#p-${k})"/>`
-  cx.flows.add(k)
-  const pw = (c.bar.rows[0]?.length ?? 1) * 2
-  return `<svg width="${fw}" height="10"><rect class="f-${k}" x="${c.bar.dir > 0 ? -pw : 0}" width="${fw + pw}" height="10" fill="url(#p-${k})"/></svg>`
+  const { u, h } = g
+  cx.pats.add(`${u}:${k}`)
+  const p = patId('p', u, k)
+  if (!flowing || !c.bar.dir) return `<rect width="${fw}" height="${h}" fill="url(#${p})"/>`
+  cx.flows.add(`${u}:${k}`)
+  const pw = (c.bar.rows[0]?.length ?? 1) * u
+  return `<svg width="${fw}" height="${h}"><rect class="${patId('f', u, k)}" x="${c.bar.dir > 0 ? -pw : 0}" width="${fw + pw}" height="${h}" fill="url(#${p})"/></svg>`
 }
 
-const filled = (w: number, pct: number | null, state: RunStatus): number =>
-  state === 'done' ? w : clamp(Math.round(w * (pct ?? 0) / 2) * 2, 0, w)
+const filled = (w: number, pct: number | null, state: RunStatus, u = 2): number =>
+  state === 'done' ? w : clamp(Math.round(w * (pct ?? 0) / u) * u, 0, w)
 
-/** A costume bar, w x 10 px, at the origin (port of the mockup's `bar`). */
-const bar = (cx: Ctx, k: CostumeKey | null, w: number, pct: number | null, state: BirdState): string => {
+/** A costume bar, w x g.h px, at the origin (port of the mockup's `bar`). */
+const bar = (cx: Ctx, k: CostumeKey | null, w: number, pct: number | null, state: BirdState, g: Geo = THICK): string => {
+  const { u, cu, h } = g
   const c = costumeOf(k)
-  if (state === 'planned' || !c || !k) return `<rect x=".5" y=".5" width="${w - 1}" height="9" class="dash" stroke-dasharray="3 3"/>`
+  if (state === 'planned' || !c || !k) return `<rect x=".5" y=".5" width="${w - 1}" height="${h - 1}" class="dash" stroke-dasharray="3 3"/>`
   cx.trk = true
-  const track = `<rect class="trk" width="${w}" height="10"/>`
+  const track = `<rect class="trk" width="${w}" height="${h}"/>`
   if (state === 'running' && pct === null)
-    return `${track}<g opacity=".35" shape-rendering="crispEdges">${fill(cx, k, c, w, true)}</g>`
-  const fw = filled(w, pct, state)
-  const body = fw > 0 ? fill(cx, k, c, fw, state === 'running') + `<rect y="8" width="${fw}" height="2" fill="#000" opacity=".14"/>` : ''
-  const extra = c.extra ? c.extra(fw, w, state) : ''
+    return `${track}<g opacity=".35" shape-rendering="crispEdges">${fill(cx, k, c, w, true, g)}</g>`
+  const fw = filled(w, pct, state, u)
+  const body = fw > 0 ? fill(cx, k, c, fw, state === 'running', g) + `<rect y="${h - u}" width="${fw}" height="${u}" fill="#000" opacity=".14"/>` : ''
+  const extra = c.extra ? c.extra(fw, w, state, g) : ''
   const running = state === 'running'
   if (running && extra) for (const e of c.extraCls ?? []) cx.used.add(e)
   const capIn = c.cap.map(s => {
     if (running && s.c && LOOPS[s.c]) cx.used.add(s.c)
-    const px = runs(s.r, s.p, s.x ?? 0, s.y ?? 0, 2)
+    const px = runs(s.r, s.p, s.x ?? 0, s.y ?? 0, cu)
     return s.c ? `<g class="${s.c}">${px}</g>` : px
   }).join('')
-  const capX = Math.max(0, fw - c.capW * 2), capY = c.ay * 2
+  // The tip keeps its place against the bar's middle: the mockup's tips were drawn for a bar of 5 cells.
+  const capX = Math.max(0, fw - c.capW * cu)
+  const capY = c.stands ? h - c.capH * cu : Math.round(h / 2 + (c.ay - 2.5) * cu)
   let cap: string
-  if (state === 'failed') cap = `<g transform="translate(${capX},${capY}) rotate(30 0 ${c.capH * 2})">${capIn}</g>`
+  if (state === 'failed') cap = `<g transform="translate(${capX},${capY}) rotate(30 0 ${c.capH * cu})">${capIn}</g>`
   else {
     if (running && c.capCls) cx.used.add(c.capCls)
     cap = `<g transform="translate(${capX},${capY})">${c.capCls ? `<g class="${c.capCls}">${capIn}</g>` : capIn}</g>`
   }
   if (state === 'failed') cx.used.add('gray')
   const cls = running ? ' class="run"' : state === 'failed' ? ' class="gray"' : ''
-  const crack = state === 'failed' ? `<path d="M${fw + 1} -2l-3 4 3 3-3 3 2 3" stroke="${RED}" stroke-width="1.6" fill="none" stroke-linejoin="round"/>` : ''
+  const crack = state !== 'failed' ? '' : h >= 10
+    ? `<path d="M${fw + 1} -2l-3 4 3 3-3 3 2 3" stroke="${RED}" stroke-width="1.6" fill="none" stroke-linejoin="round"/>`
+    : `<path d="M${fw + 1} -3l-2 3 2 2.5-2 2.5 1.5 3" stroke="${RED}" stroke-width="1.4" fill="none" stroke-linejoin="round"/>`
   return `${track}<g${cls} shape-rendering="crispEdges">${body}${extra}${cap}</g>${crack}`
 }
 
 /** One stitch of the total bar (mockup `band`): no tip, no extras. */
-const stitch = (cx: Ctx, s: SegmentView, w: number): string => {
+const stitch = (cx: Ctx, s: SegmentView, w: number, g: Geo = THICK): string => {
   const c = costumeOf(s.costume)
   cx.trk = true
-  const track = `<rect class="trk" width="${w}" height="10"/>`
+  const track = `<rect class="trk" width="${w}" height="${g.h}"/>`
   if (!c) return track
   const k = s.costume
   const state = runStatus(s.state)
   const pct = pctOf(s.pct)
-  if (state === 'running' && pct === null) return `${track}<g opacity=".35">${fill(cx, k, c, w, true)}</g>`
-  const fw = filled(w, pct, state)
+  if (state === 'running' && pct === null) return `${track}<g opacity=".35">${fill(cx, k, c, w, true, g)}</g>`
+  const fw = filled(w, pct, state, g.u)
   if (state === 'failed') {
     cx.used.add('gray')
-    return `${track}<g class="gray">${fill(cx, k, c, fw, false)}</g><path d="M${fw + 1} -1l-2 3 2 3-2 3 1 3" stroke="${RED}" stroke-width="1.4" fill="none"/>`
+    const crack = g.h >= 10 ? `M${fw + 1} -1l-2 3 2 3-2 3 1 3` : `M${fw + 1} -2l-1.5 2.5 1.5 2-1.5 2 1 2`
+    return `${track}<g class="gray">${fill(cx, k, c, fw, false, g)}</g><path d="${crack}" stroke="${RED}" stroke-width="1.4" fill="none"/>`
   }
-  return track + fill(cx, k, c, fw, state === 'running')
+  return track + fill(cx, k, c, fw, state === 'running', g)
 }
 
 const statusMark = (cx: Ctx, x: number, y: number, st: BirdState, color: string): string => {
@@ -327,7 +356,8 @@ const statusMark = (cx: Ctx, x: number, y: number, st: BirdState, color: string)
 
 const PITCH = 24
 
-export function lineSvg(line: LineView, width: number, at: number, opts?: { chevron?: boolean }): string {
+/** `thin`: the total bar at the pane's thin size (5 px) instead of the band's 10 px. */
+export function lineSvg(line: LineView, width: number, at: number, opts?: { chevron?: boolean; thin?: boolean }): string {
   const L = obj(line)
   const W = dim(width, 160)
   const t = fin(at, 0)
@@ -366,11 +396,13 @@ export function lineSvg(line: LineView, width: number, at: number, opts?: { chev
   const bx = x
   const bw = Math.round(rx - textWidth(pct, 12.5) - 10 - bx)
   if (bw >= 20) {
+    const g = opts?.thin === true ? THIN : THICK
+    const by = Math.round((LINE_H - g.h) / 2)
     const n = Math.min(segs.length, Math.max(1, Math.floor((bw + 3) / 7)))
-    if (!n) { cx.trk = true; b += `<rect class="trk" x="${bx}" y="15" width="${bw}" height="10"/>` }
+    if (!n) { cx.trk = true; b += `<rect class="trk" x="${bx}" y="${by}" width="${bw}" height="${g.h}"/>` }
     for (let i = 0; i < n; i++) {
       const e0 = Math.round(i * (bw + 3) / n), e1 = Math.round((i + 1) * (bw + 3) / n)
-      b += `<g transform="translate(${bx + e0},15)" shape-rendering="crispEdges">${stitch(cx, segs[i] as SegmentView, e1 - e0 - 3)}</g>`
+      b += `<g transform="translate(${bx + e0},${by})" shape-rendering="crispEdges">${stitch(cx, segs[i] as SegmentView, e1 - e0 - 3, g)}</g>`
     }
   }
   return svg(W, LINE_H, cx, ['t', 'm', 'card', 'dash', 'trk'], b)
@@ -439,6 +471,30 @@ export function headerSvg(header: HeaderView, width: number): string {
   const b = `<text class="t" x="12" y="18" font-size="12.5" font-weight="600">${esc(title)}</text>` +
     (right ? `<text class="s" x="${W - 12}" y="18" font-size="11" text-anchor="end">${esc(right)}</text>` : '')
   return svg(W, HEAD_H, ctx(0, false), ['t', 's'], b)
+}
+
+// ---- the pane's backdrop: a dotted grid, as savvy-progress's agents pane has ----
+
+/** The grid's pitch; tiles are a multiple of it, so stacked tiles keep the dots aligned. */
+export const GRID_STEP = 16
+/** The engine refuses an Svg taller than 4096 px: a long grid is stacked from tiles of at most this height. */
+export const GRID_TILE = 4096
+
+/** The heights of the grid tiles that together cover `height` px. */
+export const gridTiles = (height: number): number[] => {
+  const H = clamp(Math.round(fin(height, 0)), 0, 64 * GRID_TILE)
+  return Array.from({ length: Math.ceil(H / GRID_TILE) }, (_, i) => Math.min(GRID_TILE, H - i * GRID_TILE))
+}
+
+/** One tile of the dotted grid, `width` x `height`: transparent but for the dots, in the theme's own tone. */
+export function gridSvg(width: number, height: number): string {
+  const W = dim(width, 160)
+  const H = clamp(Math.round(fin(height, GRID_STEP)), 1, GRID_TILE)
+  const c = GRID_STEP / 2
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
+    '<style>.d{fill:#D6D3CA}@media (prefers-color-scheme: dark){.d{fill:#3A3935}}</style>' +
+    `<defs><pattern id="g" width="${GRID_STEP}" height="${GRID_STEP}" patternUnits="userSpaceOnUse"><circle class="d" cx="${c}" cy="${c}" r="1"/></pattern></defs>` +
+    `<rect width="${W}" height="${H}" fill="url(#g)"/></svg>`
 }
 
 // ---- the side pane (layout A of the mockups: one roomy row per agent) ----
@@ -522,7 +578,8 @@ export function paneRowSvg(row: RowView, width: number, at: number, labels: Pane
   if (stepS) b += `<text class="t" x="${tx}" y="50" font-size="11">${esc(stepS)}</text>`
   if (rightS) b += `<text class="s" x="${W}" y="50" font-size="11" text-anchor="end">${esc(rightS)}</text>`
 
-  b += `<g transform="translate(${tx},62)">${bar(cx, key, W - tx, pctOf(R.pct), state)}</g>`
+  // The thin bar sits where the middle of the old 10 px one was.
+  b += `<g transform="translate(${tx},${67 - Math.ceil(THIN.h / 2)})">${bar(cx, key, W - tx, pctOf(R.pct), state, THIN)}</g>`
   b += statusMark(cx, W - 8, 14, state, color)
   b += `<line class="ln" x1="0" y1="${PANE_ROW_H - 0.5}" x2="${W}" y2="${PANE_ROW_H - 0.5}"/>`
   return svg(W, PANE_ROW_H, cx, ['t', 's', 'm', 'ln', 'dash', 'trk'], b)

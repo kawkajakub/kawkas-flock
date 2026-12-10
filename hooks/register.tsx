@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, PlanView, RowView, Run, RunStatus, Ui } from '../types'
+import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, Panel, PlanView, RowView, Run, RunStatus, Ui } from '../types'
 import { COSTUME_COLOR } from './costumes'
-import { DONE_MS, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, paneHeaderSvg, paneRowSvg } from './draw'
+import { DONE_MS, LINE_H, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, lineSvg, paneHeaderSvg, paneRowSvg } from './draw'
 import type { PaneWords } from './draw'
 import { COSTUME_KEYS } from './keys'
 import {
@@ -36,6 +36,8 @@ const planAtom = atom({ plugin: 'kawkas-flock', key: 'plan' } as const, null)
 // `ui.isOpen` is unused since the flock moved from the band to the pane.
 const uiAtom = atom({ plugin: 'kawkas-flock', key: 'ui' } as const, { isOpen: false, dismissed: '' })
 const nowAtom = atom({ plugin: 'kawkas-flock', key: 'now' } as const, 0)
+// The pane's folds (collapse/expand, finished rows folded), as savvy-progress's agents pane keeps them.
+const panelAtom = atom({ plugin: 'kawkas-flock', key: 'panel' } as const, { isCompact: false, isDoneCollapsed: false })
 
 // Other plugins' state: read, never written. Not declared in our contract, so read as unknown.
 const KR_PLAN = { plugin: 'kawkas-rules', key: 'plan' } as const
@@ -92,6 +94,9 @@ const asPlan = (v: unknown): OwnPlan | null =>
 const asUi = (v: unknown): Ui =>
   isObj(v) ? { isOpen: v.isOpen === true, dismissed: typeof v.dismissed === 'string' ? v.dismissed : '' } : { isOpen: false, dismissed: '' }
 
+const asPanel = (v: unknown): Panel =>
+  isObj(v) ? { isCompact: v.isCompact === true, isDoneCollapsed: v.isDoneCollapsed === true } : { isCompact: false, isDoneCollapsed: false }
+
 const valueOf = (got: unknown): unknown => (isObj(got) ? got.value : undefined)
 
 // Another plugin's state value, or undefined when it is not installed or the read is refused.
@@ -131,11 +136,16 @@ const clipAlt = (s: string): string => ([...s].length > MAX_ALT ? [...s].slice(0
 
 const GLYPH: Record<RunStatus, string> = { running: '●', done: '✓', failed: '✗' }
 
-type Words = PaneWords & { pane: string; empty: string; opened: string; closed: string }
+type Words = PaneWords & { pane: string; empty: string; opened: string; closed: string; collapse: string; expand: string; finished: string }
 const WORDS: Record<Lang, Words> = {
-  pl: { pane: 'Stadko kawek', empty: 'Na razie żadna kawka nie pracuje.', opened: 'Stadko kawek otwarte.', closed: 'Stadko kawek zamknięte.', cost: 'Koszt', tokens: 'Tokeny', time: 'Czas', ctx: 'kontekst' },
-  en: { pane: "Kawka's flock", empty: 'No agents yet.', opened: "Kawka's flock opened.", closed: "Kawka's flock closed.", cost: 'Cost', tokens: 'Tokens', time: 'Time', ctx: 'context' },
+  pl: { pane: 'Stadko kawek', empty: 'Na razie żadna kawka nie pracuje.', opened: 'Stadko kawek otwarte.', closed: 'Stadko kawek zamknięte.', cost: 'Koszt', tokens: 'Tokeny', time: 'Czas', ctx: 'kontekst', collapse: 'Zwiń', expand: 'Rozwiń', finished: 'Zakończone' },
+  en: { pane: "Kawka's flock", empty: 'No agents yet.', opened: "Kawka's flock opened.", closed: "Kawka's flock closed.", cost: 'Cost', tokens: 'Tokens', time: 'Time', ctx: 'context', collapse: 'Collapse', expand: 'Expand', finished: 'Finished' },
 }
+
+/** A Text or Button line on the desktop is about 20 px: the backdrop counts it taller, so it never ends short. */
+const TEXT_LINE_H = 24
+const GRID_ALT = 'dotted grid'
+const isFinished = (row: RowView): boolean => row.state === 'done' || row.state === 'failed'
 
 // ---- tools
 
@@ -462,7 +472,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const w = words()
     const r = $.ui.resolve(e)
-    const { Box, Text } = r
+    const { Box, Text, Button } = r
     const shown = await shownOf($)
     if (!shown) {
       return (
@@ -472,32 +482,73 @@ export const register: Register = (on, options) => {
       )
     }
     const { view, at } = shown
+    const p = asPanel(await read($, panelAtom))
     const rows = view.rows.map(numbered)
+    // The model orders rows running, failed, done, planned: the finished ones are one block, folded as one.
+    const finished = rows.filter(isFinished)
+    const shownRows = p.isDoneCollapsed ? rows.filter(row => !isFinished(row)) : rows
+    const before = shownRows.filter(row => row.state === 'running')
+    const after = shownRows.filter(row => row.state !== 'running')
+
+    const toggleCompact = (
+      <Button
+        key="flock-compact"
+        label={p.isCompact ? w.expand : w.collapse}
+        plain
+        onPress={() => update($, panelAtom, prev => ({ ...asPanel(prev), isCompact: !asPanel(prev).isCompact }))}
+      />
+    )
+    const toggleDone = (
+      <Button
+        key="flock-done"
+        label={`${p.isDoneCollapsed ? '▸' : '▾'} ${w.finished} · ${finished.length}`}
+        plain
+        onPress={() => update($, panelAtom, prev => ({ ...asPanel(prev), isDoneCollapsed: !asPanel(prev).isDoneCollapsed }))}
+      />
+    )
 
     // The terminal's element table is completed with an `Svg` that draws nothing: test the surface too.
     if (e.surface !== 'terminal' && 'Svg' in r) {
       const { Svg } = r
       const W = Math.max(240, Math.min(900, fin(e.props.bodyColumns, 60) * 8 - 8))
       const hd = view.header
+      if (p.isCompact) {
+        return (
+          <Box flexDirection="column" gap={1}>
+            <Svg key="flock-line" source={lineSvg(view.line, W, at, { thin: true })} alt={clipAlt(view.line.summary || hd.title)} width={W} height={LINE_H} />
+            {toggleCompact}
+          </Box>
+        )
+      }
+      const rowSvg = (row: RowView) => (
+        <Svg
+          key={`flock-row-${row.key}`}
+          source={paneRowSvg(row, W, at, w)}
+          alt={clipAlt(`${row.costumeName}: ${row.title}`)}
+          width={W}
+          height={row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H}
+        />
+      )
+      const lines = 1 + (finished.length > 0 ? 1 : 0)
+      const gridH = PANE_HEAD_H + lines * TEXT_LINE_H + shownRows.reduce((sum, row) => sum + (row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H), 0)
       return (
-        <Box flexDirection="column" gap={1}>
-          <Svg
-            key="flock-header"
-            source={paneHeaderSvg(hd, W, w)}
-            alt={clipAlt(`${hd.title}: ${hd.cost}, ${hd.time}`)}
-            width={W}
-            height={PANE_HEAD_H}
-          />
-          <Box flexDirection="column">
-            {rows.map(row => (
-              <Svg
-                key={`flock-row-${row.key}`}
-                source={paneRowSvg(row, W, at, w)}
-                alt={clipAlt(`${row.costumeName}: ${row.title}`)}
-                width={W}
-                height={row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H}
-              />
-            ))}
+        <Box flexDirection="column">
+          {/* The dotted grid sizes the pane; the content lies over it, as an absolute Box paints over what is before it. */}
+          {gridTiles(gridH).map((tileH, i) => (
+            <Svg key={`flock-grid-${i}`} source={gridSvg(W, tileH)} alt={GRID_ALT} width={W} height={tileH} />
+          ))}
+          <Box flexDirection="column" position="absolute" top={0} left={0} right={0}>
+            <Svg
+              key="flock-header"
+              source={paneHeaderSvg(hd, W, w)}
+              alt={clipAlt(`${hd.title}: ${hd.cost}, ${hd.time}`)}
+              width={W}
+              height={PANE_HEAD_H}
+            />
+            {toggleCompact}
+            {before.map(rowSvg)}
+            {finished.length > 0 && toggleDone}
+            {after.map(rowSvg)}
           </Box>
         </Box>
       )
@@ -506,41 +557,72 @@ export const register: Register = (on, options) => {
     const cols = Math.max(20, fin(e.props.bodyColumns, 60))
     const barW = Math.max(6, Math.min(30, cols - 34))
     const hd = view.header
-    return (
-      <Box flexDirection="column">
+    const head = (
+      <Box flexDirection="row" justifyContent="space-between">
         <Text bold wrap="truncate-end">
           {hd.title}
         </Text>
-        <Text dimColor wrap="truncate-end">
-          {[hd.hiddenRows > 0 ? `+${hd.hiddenRows}` : '', hd.cost, hd.tokens, hd.time].filter(Boolean).join(' · ')}
-        </Text>
-        {rows.map(row => {
-          const color = row.costume ? COSTUME_COLOR[row.costume] : undefined
-          const glyph = row.state === 'planned' ? '◷' : GLYPH[row.state]
-          const meta = [row.costumeName, row.meta].filter(Boolean).join(' · ')
-          const step = [row.steps, row.note].filter(Boolean).join(' · ')
-          const stats = row.state === 'planned' ? row.statusWord : [`${w.ctx} ${row.ctxPct}%`, row.tokens, row.cost, row.time].filter(Boolean).join(' · ')
-          return (
-            <Box key={`flock-row-${row.key}`} flexDirection="column" marginTop={1}>
-              <Text wrap="truncate-end">
-                <Text color={color} dimColor={!color}>
-                  {glyph}
-                </Text>
-                <Text bold={row.state !== 'planned'} dimColor={row.state === 'planned'}>{` ${row.title}`}</Text>
+        {toggleCompact}
+      </Box>
+    )
+    const totals = (
+      <Text dimColor wrap="truncate-end">
+        {[hd.hiddenRows > 0 ? `+${hd.hiddenRows}` : '', hd.cost, hd.tokens, hd.time].filter(Boolean).join(' · ')}
+      </Text>
+    )
+    if (p.isCompact) {
+      return (
+        <Box flexDirection="column">
+          {head}
+          {totals}
+          <Text wrap="truncate-end">
+            {rows.map(row => (
+              <Text key={`flock-glyph-${row.key}`} color={row.costume ? COSTUME_COLOR[row.costume] : undefined} dimColor={!row.costume}>
+                {`${row.state === 'planned' ? '◷' : GLYPH[row.state]} `}
               </Text>
-              <Text wrap="truncate-end">
-                <Text color={color} dimColor={!color}>
-                  {`  ${meta}`}
-                </Text>
-                <Text dimColor>{step ? ` · ${step}` : ''}</Text>
-              </Text>
-              <Text wrap="truncate-end">
-                <Text color={color} dimColor={!color}>{`  ${barText(row.pct, barW)}`}</Text>
-                <Text dimColor>{` ${stats}`}</Text>
-              </Text>
-            </Box>
-          )
-        })}
+            ))}
+          </Text>
+        </Box>
+      )
+    }
+    const textRow = (row: RowView) => {
+      const color = row.costume ? COSTUME_COLOR[row.costume] : undefined
+      const glyph = row.state === 'planned' ? '◷' : GLYPH[row.state]
+      const meta = [row.costumeName, row.meta].filter(Boolean).join(' · ')
+      const step = [row.steps, row.note].filter(Boolean).join(' · ')
+      const stats = row.state === 'planned' ? row.statusWord : [`${w.ctx} ${row.ctxPct}%`, row.tokens, row.cost, row.time].filter(Boolean).join(' · ')
+      return (
+        <Box key={`flock-row-${row.key}`} flexDirection="column" marginTop={1}>
+          <Text wrap="truncate-end">
+            <Text color={color} dimColor={!color}>
+              {glyph}
+            </Text>
+            <Text bold={row.state !== 'planned'} dimColor={row.state === 'planned'}>{` ${row.title}`}</Text>
+          </Text>
+          <Text wrap="truncate-end">
+            <Text color={color} dimColor={!color}>
+              {`  ${meta}`}
+            </Text>
+            <Text dimColor>{step ? ` · ${step}` : ''}</Text>
+          </Text>
+          <Text wrap="truncate-end">
+            <Text color={color} dimColor={!color}>{`  ${barText(row.pct, barW)}`}</Text>
+            <Text dimColor>{` ${stats}`}</Text>
+          </Text>
+        </Box>
+      )
+    }
+    return (
+      <Box flexDirection="column">
+        {head}
+        {totals}
+        {before.map(textRow)}
+        {finished.length > 0 && (
+          <Box key="flock-done-head" marginTop={1}>
+            {toggleDone}
+          </Box>
+        )}
+        {after.map(textRow)}
       </Box>
     )
   })

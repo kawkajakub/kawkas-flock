@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
 import { COSTUME_KEYS } from './keys'
 import { COSTUME_COLOR } from './costumes'
-import { PANE_PLAN_H, PANE_ROW_H, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, rowSvg } from './draw'
+import { GRID_STEP, GRID_TILE, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, rowSvg } from './draw'
 
 const AT = 1_000_000
 const STATES: readonly BirdState[] = ['running', 'done', 'failed', 'planned']
@@ -200,6 +200,52 @@ test('pane: the header has the title and three tiles', () => {
   clean(s)
   for (const t of ['Odcinek 3 — montaż', 'Koszt', '≈$1.27', 'Tokeny', '>412k<', 'Czas', '6:40', '+2']) expect(s).toContain(t)
   expect((s.match(/class="tile"/g) ?? []).length).toBe(3)
+})
+
+test('pane: the bars are thin (5 px, 1 px pattern cells), the tips whole pixels', () => {
+  for (const k of COSTUME_KEYS) for (const st of ['running', 'done', 'failed'] as const) {
+    const s = paneRowSvg(row(k, st, { pct: .37 }), 613, AT, WORDS)
+    expect(s).toContain('<rect class="trk" width="569" height="5"/>')
+    expect(s).toContain(`id="p1-${k}"`)
+    expect(s.includes('height="10"')).toBe(false)
+    for (const m of s.matchAll(/<path fill="[^"]+"(?: opacity="[^"]+")? d="([^"]+)"/g)) expect(m[1]).toMatch(/^(M-?\d+ -?\d+h-?\d+v-?\d+h-?\d+z)+$/)
+  }
+  // the band's bars keep their 10 px
+  expect(rowSvg(row('pirat', 'running'), 600, AT)).toContain('height="10"')
+})
+
+test('pane: a flowing thin bar steps by its own 1 px cells', () => {
+  const s = paneRowSvg(row('strazak', 'running'), 440, AT, WORDS)
+  // strażak's pattern is 4 cells wide, flowing right
+  expect(s).toContain('@keyframes f1-strazak{to{transform:translateX(4px)}}')
+})
+
+test('the collapsed pane line draws its total bar thin', () => {
+  const birds: BirdView[] = COSTUME_KEYS.slice(0, 4).map(costume => ({ costume, state: 'running' }))
+  const segs = birds.map(segOf).filter((s): s is SegmentView => !!s)
+  const thin = lineSvg(line(birds, segs), 440, AT, { thin: true })
+  clean(thin)
+  expect(thin).toContain('height="5"')
+  expect(thin.includes('class="trk" width="') && !/class="trk" width="\d+" height="10"/.test(thin)).toBe(true)
+  expect(lineSvg(line(birds, segs), 440, AT)).toMatch(/class="trk" width="\d+" height="10"/)
+})
+
+test('grid: tiles cover the height in pieces the engine accepts', () => {
+  for (const h of [0, 1, 300, 4096, 4097, 10_000]) {
+    const t = gridTiles(h)
+    expect(t.reduce((a, b) => a + b, 0)).toBe(h)
+    expect(t.every(x => x > 0 && x <= GRID_TILE && (x === h - (t.length - 1) * GRID_TILE || x % GRID_STEP === 0))).toBe(true)
+  }
+  expect(gridTiles(NaN)).toEqual([])
+})
+
+test('grid: a clean, transparent tile with a dark-theme dot colour', () => {
+  const s = gridSvg(440, 300)
+  clean(s)
+  expect(s).toContain('height="300"')
+  expect(s).toContain('@media (prefers-color-scheme: dark){.d{')
+  expect(s).toContain('fill="url(#g)"')
+  clean(gridSvg(NaN, NaN))
 })
 
 test('pane: bad input still draws, escaped', () => {

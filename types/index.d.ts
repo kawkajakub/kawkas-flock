@@ -56,6 +56,14 @@ export type PlanView = OwnPlan & { source: 'own' | 'kawkas-rules' | 'savvy-progr
 /** `dismissed`: the view signature hidden with the close button ('' = nothing hidden). */
 export type Ui = { isOpen: boolean; dismissed: string }
 
+/** The side pane's own folds, as savvy-progress's agents pane has them. */
+export type Panel = {
+  /** Collapsed: one line of birds with the total bar instead of the header and the rows. */
+  isCompact: boolean
+  /** The finished (done and failed) rows folded away under their heading. */
+  isDoneCollapsed: boolean
+}
+
 // ---- view models: model.ts builds them, draw.ts (desktop SVG) and register.tsx (terminal text) draw them.
 
 export type BirdView = { costume: CostumeKey | null; state: BirdState; endedAt?: number }
@@ -131,6 +139,7 @@ declare module 'claude-code' {
       flock: Flock
       plan: OwnPlan | null
       ui: Ui
+      panel: Panel
       /** Ticks once a second while the list is open and a bird is running. */
       now: number
     }

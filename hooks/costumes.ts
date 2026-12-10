@@ -66,7 +66,9 @@ export const runs = (rows: readonly string[], pal: Pal, x0: number, y0: number, 
 
 /** A block of pixels. `c`: 'hat'/'wear' go on the body; anything else is a prop group with that animation class. */
 export type Stamp = { x?: number; y?: number; c?: string; p: Pal; r: readonly string[] }
-export type BarPattern = { dir: -1 | 0 | 1; spd?: number; rows: readonly string[]; pal: Pal }
+/** How big a bar is drawn: u px per pattern cell, cu px per tip cell, h px tall. */
+export type BarGeo = { u: 1 | 2; cu: 1 | 2; h: number }
+export type BarPattern ={ dir: -1 | 0 | 1; spd?: number; rows: readonly string[]; pal: Pal }
 
 export type Costume = {
   name: string
@@ -76,10 +78,15 @@ export type Costume = {
   /** The tip of the progress bar, in bar cells (2 px). */
   cap: readonly Stamp[]
   ay: number
+  /** The tip stands on the bar's bottom edge (the train on its rails) instead of being centred on the bar. */
+  stands?: boolean
   capCls?: string
   float?: boolean
-  /** Extra marks along the bar (fw = filled width, w = bar width), and the animation classes they use. */
-  extra?: (fw: number, w: number, state: RunStatus) => string
+  /**
+   * Extra marks along the bar (fw = filled width, w = bar width; `g`: u px per bar cell, cu px per tip cell, h the
+   * bar's height), and the animation classes they use.
+   */
+  extra?: (fw: number, w: number, state: RunStatus, g: BarGeo) => string
   extraCls?: readonly string[]
   capW: number
   capH: number
@@ -103,14 +110,16 @@ const COS: Record<CostumeKey, CostumeData> = {
     bar: { dir: 1, spd: .1, rows: ['rrrd', 'RRRd', 'rrrd', 'rrrd', 'dddd'], pal: { r: '#D8402F', R: '#F07A62', d: '#A52A1F' } },
     cap: [{ p: { b: '#C99A2E', B: '#F2CF6B' }, r: ['BB...', 'bBBb.', 'bbbbb', 'bBBb.', 'BB...'] }], ay: 0,
     extraCls: ['b1', 'b2'],
-    extra: (fw, w, st) => {
-      if (st !== 'running' || fw > w - 14) return ''
+    // the spray ahead of the nozzle, at the tip's scale, around the bar's middle
+    extra: (fw, w, st, { cu, h }) => {
+      if (st !== 'running' || fw > w - 7 * cu) return ''
+      const top = Math.round(h / 2 - 2.5 * cu)
       const d = (a: readonly (readonly [number, number])[], c: string) => {
         const ink: Ink = new Map()
-        for (const [x, y] of a) box(ink, '#6EC3F2', fw + x, y, 2, 2)
+        for (const [x, y] of a) box(ink, '#6EC3F2', fw + x * cu, top + y * cu, cu, cu)
         return `<g class="${c}">${inkSvg(ink)}</g>`
       }
-      return d([[2, 2], [6, 0], [10, 4], [4, 6]], 'b1') + d([[4, 2], [8, 6], [12, 2], [6, 4]], 'b2')
+      return d([[1, 1], [3, 0], [5, 2], [2, 3]], 'b1') + d([[2, 1], [4, 3], [6, 1], [3, 2]], 'b2')
     },
   },
   kucharz: {
@@ -151,12 +160,13 @@ const COS: Record<CostumeKey, CostumeData> = {
     bar: { dir: 0, rows: paintRows, pal: { a: PAINT[0], b: PAINT[1], c: PAINT[2], d: PAINT[3] } },
     cap: [{ p: { h: '#8A5A2B', s: '#B8BEC6', c: '#E5484D' }, r: ['......cc', 'hhhhsscc', 'hhhhsscc', '......cc'] }], ay: -1,
     extraCls: ['drip'],
-    extra: (fw) => {
+    // drops hanging under the bar, at the bar's scale
+    extra: (fw, _w, _st, { u, h }) => {
       const ink: Ink = new Map()
-      for (let x = 6; x < fw - 6; x += 10) {
-        const len = [1, 3, 2][Math.floor(x / 10) % 3] as number
-        const col = Math.floor(x / 2) % 24
-        box(ink, PAINT[Math.floor(((col + 4) % 24) / 6)] as string, x, 10, 2, len * 2)
+      for (let x = 3 * u; x < fw - 3 * u; x += 5 * u) {
+        const len = [1, 3, 2][Math.floor(x / (5 * u)) % 3] as number
+        const col = Math.floor(x / u) % 24
+        box(ink, PAINT[Math.floor(((col + 4) % 24) / 6)] as string, x, h, u, len * u)
       }
       return ink.size ? `<g class="drip">${inkSvg(ink)}</g>` : ''
     },
@@ -219,12 +229,13 @@ const COS: Record<CostumeKey, CostumeData> = {
       { x: 11, y: 9, c: 'swingt', p: { h: '#3A3A3C', L: '#3A3A3C', g: '#5FD08F' }, r: ['.h.', 'LgL', 'LgL', '.L.'] }],
     bar: { dir: 1, spd: .12, rows: ['gggggggggg..', 'gwwgwwgwwg..', 'ggggggggggkk', 'GkGGGGGGkG..', 'ssssssssssss'], pal: { g: '#2E9B7B', G: '#1F6E57', w: '#FFF3B0', k: '#2A2A2C', s: '#9AA0A8' } },
     cap: [{ c: 'b1', p: { s: '#C9CCD2' }, r: ['.....ss.'] }, { c: 'b2', p: { s: '#C9CCD2' }, r: ['......ss', '.....s..'] },
-      { y: 2, p: { r: '#C8302C', R: '#E0503F', w: '#FFF3B0', k: '#2A2A2C', s: '#9AA0A8' }, r: ['rr...k..', 'rwr.RkR.', 'rrrRRRRR', 'rkrRkRkR', 'ssssssss'] }], ay: -2,
-    extra: (fw, w) => {
+      { y: 2, p: { r: '#C8302C', R: '#E0503F', w: '#FFF3B0', k: '#2A2A2C', s: '#9AA0A8' }, r: ['rr...k..', 'rwr.RkR.', 'rrrRRRRR', 'rkrRkRkR', 'ssssssss'] }], ay: -2, stands: true,
+    // the track ahead of the train, along the bar's bottom, at the bar's scale
+    extra: (fw, w, _st, { u, h }) => {
       if (fw >= w) return ''
-      const rail = box(new Map(), '#9AA0A8', fw, 8, w - fw, 2)
+      const rail = box(new Map(), '#9AA0A8', fw, h - u, w - fw, u)
       const ties: Ink = new Map()
-      for (let x = fw + 2; x < w - 1; x += 6) box(ties, '#8A6A4A', x, 6, 2, 4)
+      for (let x = fw + u; x < w - 1; x += 3 * u) box(ties, '#8A6A4A', x, h - 2 * u, u, 2 * u)
       return inkSvg(rail, ' opacity=".6"') + inkSvg(ties, ' opacity=".45"')
     },
   },

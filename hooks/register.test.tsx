@@ -125,8 +125,10 @@ for (const surface of SURFACES) {
 
     const ui = await mountPane($, surface)
     if (surface === 'desktop') {
-      const svgs = await ui.findAll({ type: 'Svg' })
-      // header + one agent + one planned task
+      const every = await ui.findAll({ type: 'Svg' })
+      // the dotted grid behind, then header + one agent + one planned task over it
+      expect(every.filter(el => el.props.alt === 'dotted grid').length).toBeGreaterThan(0)
+      const svgs = every.filter(el => el.props.alt !== 'dotted grid')
       expect(svgs.length).toBe(3)
       const all = await svgText(ui)
       expect(all).toContain('Nowy odcinek')
@@ -216,6 +218,80 @@ for (const surface of SURFACES) {
     const ui = await mountPane($, surface)
     if (surface === 'desktop') expect(await svgText(ui)).toContain('Plan z reguł')
     else expect(await ui.find({ type: 'Text', text: /Plan z reguł/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test(`${surface}: Zwiń collapses the pane to one line, Rozwiń brings the rows back`, async ($, on) => {
+    await start($, on)
+    await spawn($, '1', 'Szukam źródeł')
+    await spawn($, '2', 'Piszę scenariusz')
+    const ui = await mountPane($, surface)
+    const isDesktop = surface === 'desktop'
+    const rowsShown = async () =>
+      isDesktop
+        ? (await ui.findAll({ type: 'Svg' })).filter(el => String(el.props.key ?? '').startsWith('flock-row-') || /Szukam|Piszę/.test(String(el.props.alt))).length
+        : (await ui.findAll({ type: 'Text', text: /Szukam źródeł|Piszę scenariusz/ })).length
+    expect(await rowsShown()).toBeGreaterThanOrEqual(2)
+    expect(await ui.find({ type: 'Button', label: 'Zwiń' })).toBeDefined()
+
+    await ui.press({ key: 'flock-compact' })
+    expect(written.get('panel')?.value).toMatchObject({ isCompact: true })
+    expect(await ui.find({ type: 'Button', label: 'Rozwiń' })).toBeDefined()
+    expect(await rowsShown()).toBe(0)
+    if (isDesktop) {
+      const svgs = await ui.findAll({ type: 'Svg' })
+      // one line of birds, no grid, no header tiles
+      expect(svgs.length).toBe(1)
+      expect(String(svgs[0]?.props.source)).not.toContain('class="tile"')
+    } else {
+      expect(await ui.find({ type: 'Text', text: /●/ })).toBeDefined()
+    }
+
+    await ui.press({ key: 'flock-compact' })
+    expect(written.get('panel')?.value).toMatchObject({ isCompact: false })
+    expect(await ui.find({ type: 'Button', label: 'Zwiń' })).toBeDefined()
+    expect(await rowsShown()).toBeGreaterThanOrEqual(2)
+    await ui.unmount()
+  })
+
+  test(`${surface}: the finished rows fold under their heading and unfold again`, async ($, on) => {
+    await start($, on)
+    await spawn($, '1', 'Szukam źródeł')
+    await spawn($, '2', 'Piszę scenariusz')
+    await spawn($, '3', 'Montuję film')
+    await complete($, '1', 'answer')
+    await complete($, '2', 'error')
+    const ui = await mountPane($, surface)
+    const isDesktop = surface === 'desktop'
+    const has = async (re: RegExp) =>
+      isDesktop
+        ? (await ui.findAll({ type: 'Svg' })).some(el => re.test(String(el.props.alt)))
+        : (await ui.find({ type: 'Text', text: re })) !== undefined
+
+    expect(await ui.find({ type: 'Button', label: '▾ Zakończone · 2' })).toBeDefined()
+    expect(await has(/Szukam źródeł/)).toBe(true)
+    expect(await has(/Piszę scenariusz/)).toBe(true)
+
+    await ui.press({ key: 'flock-done' })
+    expect(written.get('panel')?.value).toMatchObject({ isDoneCollapsed: true })
+    expect(await ui.find({ type: 'Button', label: '▸ Zakończone · 2' })).toBeDefined()
+    expect(await has(/Szukam źródeł/)).toBe(false)
+    expect(await has(/Piszę scenariusz/)).toBe(false)
+    // the running one stays
+    expect(await has(/Montuję film/)).toBe(true)
+
+    await ui.press({ key: 'flock-done' })
+    expect(await ui.find({ type: 'Button', label: '▾ Zakończone · 2' })).toBeDefined()
+    expect(await has(/Szukam źródeł/)).toBe(true)
+    await ui.unmount()
+  })
+
+  test(`${surface}: no finished heading while nothing has finished`, async ($, on) => {
+    await start($, on)
+    await spawn($, '1')
+    const ui = await mountPane($, surface)
+    const labels = (await ui.findAll({ type: 'Button' })).map(el => String(el.props.label))
+    expect(labels).toEqual(['Zwiń'])
     await ui.unmount()
   })
 

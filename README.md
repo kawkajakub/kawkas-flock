@@ -23,6 +23,16 @@ At the top: the plan's title and three tiles, the estimated cost, the tokens and
 
 and the tasks of the plan not started yet, dimmed at the bottom. Above the prompt the flock draws nothing.
 
+As in the savvy-progress agents pane, the rows lie over a dotted grid (light dots in the light theme, dark ones in
+the dark theme), and the pane folds:
+- **Zwiń / Rozwiń** (Collapse / Expand) under the header folds the whole pane into one line: the jackdaws, the total
+  bar and the percentage; pressed again, the header and rows come back.
+- **▾ Zakończone · N** (Finished) above the finished agents folds them away (▸) or shows them again (▾); the running
+  ones and the planned tasks stay.
+
+The bars in the pane are thin (5 px): the costume pattern at half its size, the tip at full size, centred on the bar
+(the train stands on its rails).
+
 Each jackdaw shows one of four states:
 
 | State | What it looks like |
@@ -102,6 +112,10 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.3.0 — the pane gets the dotted grid behind its rows and folds like the savvy-progress agents pane: Zwiń / Rozwiń
+  (Collapse / Expand) turns it into one line of jackdaws with the total bar, and the finished agents fold under
+  "▾ Zakończone · N" (Finished). The bars in the pane are half as thick (5 px instead of 10), with their costume
+  patterns and tips kept.
 - 0.2.0 — the flock moved from the band above the prompt to a side pane (layout A of the mockups), which opens by
   itself when agents start; new command `/kawki`. The Kawka's Rules and savvy-progress bands are no longer hidden.
   With `ownTools: auto` the own tools are decided after the other plugins started, so none is registered and then
