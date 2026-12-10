@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, PlanView, Run, RunStatus, Ui } from '../types'
 import { COSTUME_COLOR } from './costumes'
-import { HEAD_H, LINE_H, ROW_H, headerSvg, lineSvg, rowSvg } from './draw'
+import { DONE_MS, HEAD_H, LINE_H, ROW_H, headerSvg, lineSvg, rowSvg } from './draw'
 import { COSTUME_KEYS } from './keys'
 import {
   barText,
@@ -185,9 +185,12 @@ type Settings = { lang: Lang; hideOthers: boolean; ownTools: 'auto' | 'always' |
 // Module scope is fine here: register sets it again on every (re)load.
 let cfg: Settings = { lang: 'pl', hideOthers: true, ownTools: 'auto', stepReports: false }
 
-// Our registered tools and how to take each off again. A reload drops both the registrations and this map.
-const owned = new Map<'progress' | 'step', () => Promise<void>>()
+// Our registered tools: the full name the engine gave each, and how to take it off again. A reload drops both the
+// registrations and this map.
+const owned = new Map<'progress' | 'step', { tool: string; dispose: () => Promise<void> }>()
 let toolsBusy: Promise<void> = Promise.resolve()
+// The 1 s clock: a second session.start re-arms it instead of adding another.
+let ticker: { cancel: () => void } | null = null
 
 async function syncTools($: EngineInterface): Promise<void> {
   const names = await toolNames($)
@@ -195,13 +198,13 @@ async function syncTools($: EngineInterface): Promise<void> {
     progress: cfg.ownTools === 'always' || (cfg.ownTools === 'auto' && !names.has(KR_PROGRESS)),
     step: cfg.ownTools === 'always' || (cfg.ownTools === 'auto' && !names.has(SAVVY_STEP)),
   }
-  if (want.progress && !owned.has('progress')) owned.set('progress', (await $.tool.register(PROGRESS_SPEC)).dispose)
-  if (want.step && !owned.has('step')) owned.set('step', (await $.tool.register(STEP_SPEC)).dispose)
+  if (want.progress && !owned.has('progress')) owned.set('progress', await $.tool.register(PROGRESS_SPEC))
+  if (want.step && !owned.has('step')) owned.set('step', await $.tool.register(STEP_SPEC))
   for (const name of ['progress', 'step'] as const) {
-    const dispose = owned.get(name)
-    if (!want[name] && dispose) {
+    const got = owned.get(name)
+    if (!want[name] && got) {
       owned.delete(name)
-      await dispose()
+      await got.dispose()
     }
   }
 }
@@ -217,22 +220,32 @@ async function currentPlan($: EngineInterface): Promise<PlanView | null> {
   return pickPlan(asPlan(own), fromKawkasRules(kr), fromSavvy(savvy))
 }
 
-// Writes `now` once a second, only while the list is open and a bird is running.
+// Writes `now` once a second: while the list is open and a bird is running, and for a moment after a bird finished,
+// so the once-only cuckoo ends in the drawing and a later redraw does not play it again.
 async function tick($: EngineInterface): Promise<void> {
   const ui = asUi(await read($, uiAtom))
-  if (!ui.isOpen) return
   const flock = asFlock(await read($, flockAtom))
-  if (!flock.runs.some(r => r.status === 'running')) return
+  const isLive = ui.isOpen && flock.runs.some(r => r.status === 'running')
+  const lastEnd = Math.max(0, ...flock.runs.map(r => fin(r.endedAt)))
+  if (!isLive && !lastEnd) return
   const at = await $.clock.now()
+  if (!isLive && at - lastEnd > DONE_MS + 1000) return
   await update($, nowAtom, () => at)
 }
 
-// Runs left `running` by an earlier process whose agent the engine no longer knows: closed as failed.
+const ALIVE: readonly string[] = ['pending', 'running', 'paused']
+
+// Runs left `running` whose `turn.complete` was missed (an earlier process, a reload): an agent the engine lists as
+// completed is done; one it lists as failed or killed, or no longer lists, is failed.
 async function closeStale($: EngineInterface): Promise<void> {
   const flock = asFlock(await read($, flockAtom))
   if (!flock.runs.some(r => r.status === 'running')) return
-  const known = new Set((await $.agent.list()).map(a => a.id))
+  const tasks = new Map((await $.agent.list()).map(a => [a.id, String(a.taskStatus)]))
   const at = await $.clock.now()
+  const ended = (r: Run): RunStatus | null => {
+    const task = tasks.get(r.agentId ?? r.id)
+    return task !== undefined && ALIVE.includes(task) ? null : task === 'completed' ? 'done' : 'failed'
+  }
   await update(
     $,
     flockAtom,
@@ -240,11 +253,37 @@ async function closeStale($: EngineInterface): Promise<void> {
       const f = asFlock(prev)
       return {
         ...f,
-        runs: f.runs.map((r): Run => (r.status === 'running' && !known.has(r.agentId ?? r.id) ? { ...r, status: 'failed', endedAt: at } : r)),
+        runs: f.runs.map((r): Run => {
+          const status = r.status === 'running' ? ended(r) : null
+          return status ? { ...r, status, endedAt: at } : r
+        }),
       }
     },
     { lasts: 'transcript' },
   )
+}
+
+type Band = { view: FlockView; ui: Ui; at: number }
+
+// What the band draws now, or null when it draws nothing (no plan and no run, or the close button hid it).
+// Reads only, so a render hook may call it: the reads subscribe the drawing.
+async function bandOf($: EngineInterface): Promise<Band | null> {
+  const [rawFlock, rawPlan, rawUi, tickAt, kr, flow, savvyAgents] = await Promise.all([
+    read($, flockAtom),
+    read($, planAtom),
+    read($, uiAtom),
+    read($, nowAtom),
+    readKawkasRulesPlan($),
+    readSavvyFlow($),
+    readSavvyAgents($),
+  ])
+  const flock = withForeignSteps(asFlock(rawFlock), savvyAgents)
+  const ui = asUi(rawUi)
+  const plan = pickPlan(asPlan(rawPlan), fromKawkasRules(kr), fromSavvy(flow))
+  // No clock here: the ticking `now`, or the latest moment the flock itself knows.
+  const at = Math.max(fin(tickAt), ...flock.runs.map(r => Math.max(fin(r.startedAt), fin(r.endedAt))))
+  const view = viewOf(flock, plan, ui, at, cfg.lang)
+  return view && ui.dismissed !== view.sig ? { view, ui, at } : null
 }
 
 export const register: Register = (on, options) => {
@@ -254,12 +293,13 @@ export const register: Register = (on, options) => {
     ownTools: options.ownTools === 'always' || options.ownTools === 'never' ? options.ownTools : 'auto',
     stepReports: options.stepReports === 'all',
   }
-  const { lang, hideOthers, stepReports } = cfg
+  const { hideOthers, stepReports } = cfg
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await ensureTools($)
-    $.clock.every(1000, () => void tick($).catch(() => undefined))
+    ticker?.cancel()
+    ticker = $.clock.every(1000, () => void tick($).catch(() => undefined))
     await closeStale($).catch(() => undefined)
     return started
   })
@@ -300,7 +340,7 @@ export const register: Register = (on, options) => {
     let prompt = e.prompt
     if (stepReports && !e.subagentType.startsWith('savvy-') && !prompt.includes(SAVVY_STEP) && !prompt.includes(OWN_STEP)) {
       const names = await toolNames($)
-      const tool = names.has(SAVVY_STEP) ? SAVVY_STEP : owned.has('step') ? OWN_STEP : ''
+      const tool = names.has(SAVVY_STEP) ? SAVVY_STEP : (owned.get('step')?.tool ?? '')
       if (tool) prompt += stepBrief(tool)
     }
     const started = await next(prompt === e.prompt ? e : { ...e, prompt })
@@ -365,26 +405,11 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const [rawFlock, rawPlan, rawUi, tickAt, kr, flow, savvyAgents] = await Promise.all([
-      read($, flockAtom),
-      read($, planAtom),
-      read($, uiAtom),
-      read($, nowAtom),
-      readKawkasRulesPlan($),
-      readSavvyFlow($),
-      readSavvyAgents($),
-    ])
-    const flock = withForeignSteps(asFlock(rawFlock), savvyAgents)
-    const ui = asUi(rawUi)
-    const plan = pickPlan(asPlan(rawPlan), fromKawkasRules(kr), fromSavvy(flow))
-    // A render hook reads no clock: the ticking `now`, or the latest moment the flock itself knows.
-    const at = Math.max(fin(tickAt), ...flock.runs.map(r => Math.max(fin(r.startedAt), fin(r.endedAt))))
-    const view = viewOf(flock, plan, ui, at, lang)
-    if (!view) return next(e)
-
+    const band = await bandOf($)
+    if (!band) return next(e)
+    const { view, at } = band
     const r = $.ui.resolve(e)
     const { Box, Button } = r
-    if (ui.dismissed === view.sig) return <Box />
 
     const sig = view.sig
     const toggle = () => update($, uiAtom, prev => ({ ...asUi(prev), isOpen: !asUi(prev).isOpen }))
@@ -419,13 +444,13 @@ export const register: Register = (on, options) => {
       const line = IS_CARD_TOGGLE ? (
         <Box flexDirection="row" alignItems="center" gap={1}>
           <Button key="flock-toggle" plain label={view.line.summary} onPress={toggle}>
-            <Svg source={lineSvg(view.line, W, at, { chevron: true })} alt={view.line.summary} width={W} height={LINE_H} />
+            <Svg source={lineSvg(view.line, W, at, { chevron: true })} alt={clipAlt(view.line.summary)} width={W} height={LINE_H} />
           </Button>
           {dismissButton}
         </Box>
       ) : (
         <Box flexDirection="row" alignItems="center" gap={1}>
-          <Svg source={lineSvg(view.line, W, at)} alt={view.line.summary} width={W} height={LINE_H} />
+          <Svg source={lineSvg(view.line, W, at)} alt={clipAlt(view.line.summary)} width={W} height={LINE_H} />
           <Button key="flock-toggle" plain label={isOpen ? '▴' : '▾'} onPress={toggle} />
           {dismissButton}
         </Box>
@@ -502,14 +527,16 @@ export const register: Register = (on, options) => {
     if (!hideOthers) return next(e)
     const rows = e.props.rows
     const ours = rows.filter(row => row.plugin === PLUGIN)
-    if (!ours.length) return next(e)
+    // Ours stands in for theirs only while it draws something.
+    if (!ours.length || !(await bandOf($))) return next(e)
     const rest = rows.filter(row => row.plugin !== PLUGIN && row.plugin !== 'kawkas-rules' && row.plugin !== 'savvy-progress')
     return next({ ...e, props: { ...e.props, rows: [...rest, ...ours] } })
   }).catch(($, e, next) => next(e))
 
   // savvy-progress opens its agents pane by itself (`void $.ui.open`): the flock shows the same, so it stays shut.
   on('ui.open', { id: SAVVY_PANE }, async ($, e, next) => {
-    if (!hideOthers) return next(e)
+    // An idle flock leaves the pane alone, so /agents-info still opens it.
+    if (!hideOthers || !(await bandOf($))) return next(e)
     return { value: { isPlaced: false as const, reason: 'kawkas-flock: the agents are shown in the band above the prompt' } }
   }).catch(($, e, next) => next(e))
 }

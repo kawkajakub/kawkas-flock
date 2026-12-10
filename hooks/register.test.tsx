@@ -22,14 +22,17 @@ const BAND = {
 
 const USAGE = { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
 
-type Setup = { tools?: string[]; spawn?: 'deny' }
+type Setup = { tools?: string[]; spawn?: 'deny'; agents?: { id: string; taskStatus: string }[] }
 
 // Module scope: each test starts it again in `start`.
 let written = new Map<string, { value: unknown; lasts?: string }>()
+// The prompts subagents were started with, as they reached the engine.
+let prompts: string[] = []
 
 /** A session started on a mocked clock; `registered` lists the tool names the plugin registered. */
 async function start($: Engine, on: On, setup: Setup = {}) {
   written = new Map()
+  prompts = []
   const clock = mock.clock(on, { now: T0 })
   const registered: string[] = []
   // The test's $ reads no state: what the plugin writes is recorded on the way down instead.
@@ -43,8 +46,8 @@ async function start($: Engine, on: On, setup: Setup = {}) {
     registered.push(String((e as { name?: string }).name))
     return { value: { tool: `mcp__${PLUGIN}__${(e as { name?: string }).name}` } } as never
   })
-  on('agent.list', () => ({ value: [] }) as never)
-  on('agent.spawn', (_$, e) => (setup.spawn === 'deny' ? { deny: 'no' } : { model: 'claude-opus-5-5', agentId: `agent-${e.tool_use_id}` }))
+  on('agent.list', () => ({ value: setup.agents ?? [] }) as never)
+  on('agent.spawn', (_$, e) => (prompts.push(e.prompt), setup.spawn === 'deny' ? { deny: 'no' } : { model: 'claude-opus-5-5', agentId: `agent-${e.tool_use_id}` }))
   on('turn.step', async function* (_$, e) {
     return { turnId: e.turnId, index: 0, answer: '', toolUses: [], stopReason: 'tool_use', usage: USAGE } as never
   })
@@ -54,12 +57,12 @@ async function start($: Engine, on: On, setup: Setup = {}) {
   return { clock, registered }
 }
 
-const spawn = ($: Engine, id: string, description = `Task ${id}`) =>
+const spawn = ($: Engine, id: string, description = `Task ${id}`, prompt = 'Do the thing.', subagentType = 'general-purpose') =>
   $.agent.spawn({
     tool_use_id: id,
-    prompt: 'Do the thing.',
+    prompt,
     description,
-    subagentType: 'general-purpose',
+    subagentType,
     provider: { kind: 'engine' },
     parentModel: 'claude-opus-5-5',
   } as never)
@@ -253,10 +256,12 @@ const tree = (text: string) => ({ type: 'Text', props: {}, children: [text] })
 
 test('AbovePromptList: the other bands go only while ours is there', async ($, on) => {
   const seen: string[][] = []
-  on('ui.render', { component: 'AbovePromptList' } as never, (($: unknown, e: { props: { rows: { plugin: string }[] } }) => {
+  on('ui.render', { component: 'AbovePromptList' } as never, (($: unknown, e: { props: { rows: { plugin: string }[] } }, next: (e: unknown) => unknown) => {
     seen.push(e.props.rows.map(r => r.plugin))
-    return { type: 'Box', props: {}, children: [] }
+    return next(e)
   }) as never)
+  await start($, on)
+  await spawn($, '1')
   const props = (plugins: string[]) => ({ ...BAND, rows: plugins.map(plugin => ({ plugin, tree: tree(plugin) })) })
 
   const withOurs = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePromptList', props: props(['kawkas-rules', PLUGIN, 'savvy-progress', 'other']) as never })
@@ -264,8 +269,8 @@ test('AbovePromptList: the other bands go only while ours is there', async ($, o
   const without = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePromptList', props: props(['kawkas-rules', 'savvy-progress', 'other']) as never })
   await without.unmount()
 
-  expect(seen[0]).toEqual(['other', PLUGIN])
-  expect(seen[1]).toEqual(['kawkas-rules', 'savvy-progress', 'other'])
+  expect(seen.at(-2)).toEqual(['other', PLUGIN])
+  expect(seen.at(-1)).toEqual(['kawkas-rules', 'savvy-progress', 'other'])
 })
 
 test('clock: now ticks only while the list is open and a bird runs', async ($, on) => {
@@ -280,4 +285,70 @@ test('clock: now ticks only while the list is open and a bird runs', async ($, o
   await clock.advance(3000)
   expect(await nowOf()).toBe(T0 + 6000)
   await ui.unmount()
+})
+
+test('a dismissed band stops hiding the other bands', async ($, on) => {
+  const seen: string[][] = []
+  on('ui.render', { component: 'AbovePromptList' } as never, (($: unknown, e: { props: { rows: { plugin: string }[] } }, next: (e: unknown) => unknown) => {
+    seen.push(e.props.rows.map(r => r.plugin))
+    return next(e)
+  }) as never)
+  await start($, on)
+  await spawn($, '1')
+  const rows = ['kawkas-rules', PLUGIN, 'savvy-progress'].map(plugin => ({ plugin, tree: tree(plugin) }))
+  const list = () => $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePromptList', props: { ...BAND, rows } as never })
+
+  await (await list()).unmount()
+  expect(seen.at(-1)).toEqual([PLUGIN])
+  const ui = await mountBand($, 'desktop')
+  await ui.press({ key: 'flock-dismiss' })
+  expect(await ui.find({ key: 'flock-toggle' })).toBeUndefined()
+  await ui.unmount()
+  await (await list()).unmount()
+  expect(seen.at(-1)).toEqual(['kawkas-rules', PLUGIN, 'savvy-progress'])
+})
+
+test('a new session closes runs whose completion was missed, by the task status', async ($, on) => {
+  const agents: { id: string; taskStatus: string }[] = []
+  await start($, on, { agents })
+  for (const id of ['1', '2', '3', '4']) await spawn($, id)
+  agents.push({ id: 'agent-1', taskStatus: 'completed' }, { id: 'agent-2', taskStatus: 'running' }, { id: 'agent-3', taskStatus: 'killed' })
+  await $.session.start({ source: 'resume', cwd: '/', surface: 'desktop', isInteractive: true } as never)
+  expect(flockOf().runs.map(r => r.status)).toEqual(['done', 'running', 'failed', 'failed'])
+})
+
+test('stepReports off: briefs stay as written', async ($, on) => {
+  await start($, on)
+  await spawn($, '1')
+  expect(prompts).toEqual(['Do the thing.'])
+})
+
+test('stepReports all: savvy-progress step tool when listed', { options: { stepReports: 'all' } }, async ($, on) => {
+  await start($, on, { tools: ['mcp__savvy-progress__step'] })
+  await spawn($, '1')
+  expect(prompts[0]).toContain('`mcp__savvy-progress__step`')
+})
+
+test('stepReports all: own step tool otherwise; skipped for savvy workers and briefs that name a step tool', { options: { stepReports: 'all' } }, async ($, on) => {
+  await start($, on)
+  await spawn($, '1')
+  await spawn($, '2', 'Task 2', 'Call mcp__savvy-progress__step as you go.')
+  await spawn($, '3', 'Task 3', 'Call mcp__kawkas-flock__step as you go.')
+  await spawn($, '4', 'Task 4', 'Do the thing.', 'savvy-flow:savvy-light')
+  expect(prompts[0]).toContain('`mcp__kawkas-flock__step`')
+  expect(prompts.slice(1)).toEqual(['Call mcp__savvy-progress__step as you go.', 'Call mcp__kawkas-flock__step as you go.', 'Do the thing.'])
+})
+
+test('clock: after a bird finishes, now ticks a moment so the cuckoo ends, then stops', async ($, on) => {
+  const { clock } = await start($, on)
+  await spawn($, '1')
+  await complete($, '1', 'answer')
+  const nowOf = () => (written.get('now')?.value as number | undefined) ?? 0
+  await clock.advance(2000)
+  expect(nowOf()).toBe(T0 + 2000)
+  await clock.advance(10_000)
+  const settled = nowOf()
+  expect(settled).toBeGreaterThan(T0 + 2600)
+  await clock.advance(10_000)
+  expect(nowOf()).toBe(settled)
 })
