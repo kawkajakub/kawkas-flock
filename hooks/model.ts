@@ -1,0 +1,569 @@
+import type {
+  BirdView,
+  CostumeKey,
+  Flock,
+  FlockView,
+  Lang,
+  OwnPlan,
+  PlanTask,
+  PlanView,
+  RowView,
+  Run,
+  RunStatus,
+  SegmentView,
+  Ui,
+} from '../types'
+import { COSTUME_KEYS } from './keys'
+import { effortWord, stringsOf } from './strings'
+import type { Strings } from './strings'
+
+// All of the flock's logic, pure: plain data in, plain data out. No clock, no randomness, no state:
+// time (`at`) and random numbers come in as arguments. Only register.tsx talks to the engine.
+
+export const MAX_RUNS = 40
+export const MAX_BIRDS = 8
+export const MAX_ROWS = 8
+export const MAX_TASKS = 50
+export const MAX_TITLE = 120
+// Bounds on what a step report or a foreign state may make us draw or walk through.
+const MAX_STEPS = 1000
+const MAX_FOREIGN = 200
+const LEVELS: readonly string[] = ['Z0', 'Z1', 'Z2', 'Z3', 'Z4', 'Z5']
+
+// ---- small helpers for untrusted input
+
+type Obj = Record<string, unknown>
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+/** An own property only: a `__proto__` key or an inherited field never counts. */
+const own = (o: Obj, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined)
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const num = (v: unknown): number => (isNum(v) ? v : 0)
+const clip = (s: string, max: number = MAX_TITLE): string => (s.length > max ? s.slice(0, Math.max(1, max - 1)) + '…' : s)
+const str = (v: unknown, max: number = MAX_TITLE): string => (typeof v === 'string' ? clip(v.trim(), max) : '')
+const count = (v: unknown, max: number): number => Math.min(max, Math.max(0, Math.round(num(v))))
+const isCostume = (v: unknown): v is CostumeKey => typeof v === 'string' && COSTUME_KEYS.includes(v as CostumeKey)
+
+/** Savvy-progress's `norm`: how a task title and an agent description are matched. */
+const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+// ---- cost, window, names and formats
+// Adapted from savvy-progress (MIT, johnnyvizz), unchanged; list prices as of 2026-10-10.
+
+// USD per million tokens: input, output, cache read, cache write. The first row that
+// matches a model id wins, so a release sits above its family.
+// The engine reports tokens, not money, so the cost is an estimate. It reports one
+// cache-write count with no split by lifetime; writes are priced at the 1-hour rate
+// (2x input), which is what Claude Code writes on a subscription.
+type Price = [input: number, output: number, cacheRead: number, cacheWrite: number]
+
+const PRICES: [RegExp, Price][] = [
+  [/(fable|mythos)-5-1/, [10, 50, 0.25, 20]],
+  [/fable|mythos/, [10, 50, 1, 20]],
+  [/opus-5-5/, [4, 20, 0.2, 8]],
+  [/opus/, [5, 25, 0.5, 10]],
+  [/sonnet-5-5/, [2, 10, 0.1, 4]],
+  [/sonnet-5/, [2, 10, 0.2, 4]],
+  [/sonnet/, [3, 15, 0.3, 6]],
+  [/haiku-5-5/, [0.1, 0.5, 0.01, 0.2]],
+  [/haiku/, [1, 5, 0.1, 2]],
+]
+
+// Haiku 5.5 is priced by prompt length: a request whose prompt (input, cache reads and
+// cache writes together) is over 100,000 tokens pays these prices instead.
+const HAIKU_LONG_PROMPT = 100_000
+const HAIKU_LONG: Price = [0.5, 2.5, 0.05, 1]
+
+export type Usage = {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+}
+
+const priceOf = (model: string, prompt: number): Price => {
+  const id = model.toLowerCase()
+  if (prompt > HAIKU_LONG_PROMPT && /haiku-5-5/.test(id)) return HAIKU_LONG
+  return PRICES.find(([re]) => re.test(id))?.[1] ?? [4, 20, 0.2, 8]
+}
+
+// `isRequest` says the usage is one model request, which is what a prompt-length price
+// is set by; a turn's sum is priced at the model's ordinary prices.
+export const costOf = (model: string, u: Usage, isRequest: boolean): number => {
+  const prompt = isRequest ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : 0
+  const [i, o, r, w] = priceOf(model, prompt)
+  return (
+    ((u.input_tokens || 0) * i +
+      (u.output_tokens || 0) * o +
+      (u.cache_read_input_tokens || 0) * r +
+      (u.cache_creation_input_tokens || 0) * w) /
+    1e6
+  )
+}
+
+// Haiku 4.5 and the Claude 3 models have a 200K window; the rest, Haiku 5.5 included, 1M.
+export const windowOf = (model: string): number => (/haiku-4|claude-3/i.test(model) ? 200_000 : 1_000_000)
+
+export const modelName = (id: string): string => {
+  const m = /(fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/i.exec(id)
+  const [, family = '', major = '', minor] = m ?? []
+  if (!family) return id.replace(/^claude-/, '').replace(/\[.*\]$/, '') || '—'
+  return `${family.charAt(0).toUpperCase()}${family.slice(1).toLowerCase()} ${major}${minor ? '.' + minor : ''}`
+}
+
+export const fmtTokens = (n: number): string =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${Math.round(n)}`
+
+export const fmtCost = (usd: number): string => `$${usd < 10 ? usd.toFixed(2) : usd.toFixed(1)}`
+
+export const fmtTime = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+// ---- the flock
+
+export const emptyFlock = (): Flock => ({ runs: [], deck: [], epoch: 0, planSig: '' })
+
+/**
+ * The next costume. A non-empty deck gives its first card. An empty deck starts a new cycle of all 12:
+ * Fisher-Yates driven by `rand` (numbers in [0,1); a missing or bad one counts as 0), then the costumes in
+ * `busy` (worn by running birds) move to the end, order kept, so a new bird avoids them while it can.
+ */
+export const drawCostume = (
+  deck: readonly CostumeKey[],
+  busy: readonly CostumeKey[],
+  rand: readonly number[],
+): { costume: CostumeKey; deck: CostumeKey[] } => {
+  // A deck restored from state is checked: unknown keys and repeats are dropped.
+  const kept = Array.isArray(deck) ? deck.filter((k, i) => isCostume(k) && deck.indexOf(k) === i) : []
+  const [first, ...rest] = kept
+  if (first) return { costume: first, deck: rest }
+
+  const cycle = [...COSTUME_KEYS]
+  for (let i = cycle.length - 1, k = 0; i > 0; i--, k++) {
+    const r = rand[k]
+    const u = isNum(r) && r > 0 ? Math.min(r, 1 - Number.EPSILON) : 0
+    const j = Math.min(i, Math.floor(u * (i + 1)))
+    const t = cycle[i] as CostumeKey
+    cycle[i] = cycle[j] as CostumeKey
+    cycle[j] = t
+  }
+  const isBusy = new Set(Array.isArray(busy) ? busy : [])
+  const ordered = [...cycle.filter(k => !isBusy.has(k)), ...cycle.filter(k => isBusy.has(k))]
+  const [costume = 'strazak', ...left] = ordered
+  return { costume, deck: left }
+}
+
+export type SpawnInfo = { id: string; agentId?: string; type: string; description: string; model: string; at: number }
+
+/** At most MAX_RUNS: the oldest finished runs go first, then the oldest of all. */
+const capRuns = (runs: Run[]): Run[] => {
+  let list = runs
+  while (list.length > MAX_RUNS) {
+    const i = list.findIndex(r => r.status !== 'running')
+    list = list.filter((_, n) => n !== (i >= 0 ? i : 0))
+  }
+  return list
+}
+
+/**
+ * A subagent started. A new batch (epoch) begins when the plan's signature changed, or when there is no plan
+ * and nothing is running; finished runs of older batches are then dropped. A spawn whose id is known (a resumed
+ * agent) keeps its run and costume and runs again.
+ */
+export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: readonly number[]): Flock => {
+  const id = str(info.id, 200)
+  const sig = typeof planSig === 'string' ? planSig : ''
+  const isNewEpoch = sig !== flock.planSig || (sig === '' && !flock.runs.some(r => r.status === 'running'))
+  const epoch = isNewEpoch ? flock.epoch + 1 : flock.epoch
+  // Every run is of an older epoch then: the finished ones go, except the one being resumed.
+  const runs = isNewEpoch ? flock.runs.filter(r => r.status === 'running' || r.id === id) : flock.runs
+  const model = str(info.model) || 'unknown'
+  const at = num(info.at)
+
+  const resumed = runs.find(r => r.id === id)
+  if (resumed) {
+    return {
+      ...flock,
+      epoch,
+      planSig: sig,
+      runs: runs.map(r =>
+        r.id !== id
+          ? r
+          : {
+              ...r,
+              agentId: str(info.agentId, 200) || r.agentId,
+              model,
+              contextMax: windowOf(model),
+              status: 'running',
+              endedAt: undefined,
+              epoch,
+            },
+      ),
+    }
+  }
+
+  const busy = runs.filter(r => r.status === 'running').map(r => r.costume)
+  const drawn = drawCostume(flock.deck, busy, rand)
+  const agentId = str(info.agentId, 200)
+  const run: Run = {
+    id,
+    ...(agentId ? { agentId } : {}),
+    type: str(info.type),
+    description: str(info.description),
+    model,
+    status: 'running',
+    startedAt: at,
+    contextTokens: 0,
+    contextMax: windowOf(model),
+    tokens: 0,
+    costUsd: 0,
+    requests: 0,
+    costume: drawn.costume,
+    epoch,
+  }
+  return { runs: capRuns([...runs, run]), deck: drawn.deck, epoch, planSig: sig }
+}
+
+const sumTokens = (u: Usage): number =>
+  num(u.input_tokens) + num(u.output_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens)
+
+const cleanUsage = (u: Usage): Usage => ({
+  input_tokens: Math.max(0, num(u?.input_tokens)),
+  output_tokens: Math.max(0, num(u?.output_tokens)),
+  cache_read_input_tokens: Math.max(0, num(u?.cache_read_input_tokens)),
+  cache_creation_input_tokens: Math.max(0, num(u?.cache_creation_input_tokens)),
+})
+
+/** One model request of a subagent (savvy-progress's `turn.step`): live context, tokens add up, cost adds up. */
+export const stepped = (flock: Flock, agentId: string, usage: Usage, model: string, effort?: string): Flock => {
+  if (!agentId || !flock.runs.some(r => r.agentId === agentId)) return flock
+  const u = cleanUsage(usage)
+  return {
+    ...flock,
+    runs: flock.runs.map((r): Run => {
+      if (r.agentId !== agentId) return r
+      const m = str(model) || r.model
+      const e = typeof effort === 'string' && effort.trim() ? str(effort, 20) : r.effort
+      return {
+        ...r,
+        model: m,
+        ...(e ? { effort: e } : {}),
+        status: 'running',
+        endedAt: undefined,
+        contextTokens: sumTokens(u),
+        contextMax: windowOf(m),
+        tokens: r.tokens + sumTokens(u),
+        costUsd: r.costUsd + costOf(m, u, true),
+        requests: r.requests + 1,
+      }
+    }),
+  }
+}
+
+/** A subagent's turn ended (savvy-progress's `turn.complete`). The turn's usage counts only when no request was seen. */
+export const completed = (flock: Flock, agentId: string, isAnswer: boolean, at: number, usage?: Usage & { model?: string }): Flock => {
+  if (!agentId || !flock.runs.some(r => r.agentId === agentId)) return flock
+  return {
+    ...flock,
+    runs: flock.runs.map((r): Run => {
+      if (r.agentId !== agentId) return r
+      const fallback = r.requests === 0 && usage ? usage : null
+      const model = fallback ? str(fallback.model) || r.model : r.model
+      return {
+        ...r,
+        status: isAnswer ? 'done' : 'failed',
+        endedAt: num(at),
+        ...(fallback
+          ? { model, tokens: sumTokens(cleanUsage(fallback)), costUsd: costOf(model, cleanUsage(fallback), false) }
+          : {}),
+      }
+    }),
+  }
+}
+
+/** A subagent's own `step` report (savvy-progress's `step` tool): steps clamped, note clipped. */
+export const reported = (flock: Flock, agentId: string, input: unknown): { flock: Flock; isMatched: boolean } => {
+  if (!agentId || !flock.runs.some(r => r.agentId === agentId)) return { flock, isMatched: false }
+  const o = isObj(input) ? input : {}
+  const note = str(own(o, 'note'))
+  return {
+    isMatched: true,
+    flock: {
+      ...flock,
+      runs: flock.runs.map((r): Run => {
+        if (r.agentId !== agentId) return r
+        const total = count(isNum(own(o, 'total')) ? own(o, 'total') : r.stepTotal, MAX_STEPS)
+        const done = count(isNum(own(o, 'done')) ? own(o, 'done') : r.stepDone, MAX_STEPS)
+        const { stepNote: _, ...rest } = r
+        return { ...rest, stepTotal: total, stepDone: total ? Math.min(total, done) : done, ...(note ? { stepNote: note } : {}) }
+      }),
+    },
+  }
+}
+
+// ---- plans
+
+const levelOf = (v: unknown): string => {
+  const t = String(typeof v === 'string' ? v : '').trim().toUpperCase()
+  return LEVELS.includes(t) ? t : ''
+}
+
+const blankPlan = (): OwnPlan => ({ title: '', tasks: [], total: 0, done: 0, isFinished: false })
+
+const isNewPlan = (prev: OwnPlan | null, title: unknown): boolean =>
+  !prev || prev.isFinished || (typeof title === 'string' && clip(title.trim(), MAX_TITLE) !== prev.title)
+
+/** Our own `progress` tool: kawkas-rules band.tsx's `merge` + `isNewPlan`, the level kept as `hint`. */
+export const mergePlan = (prev: OwnPlan | null, input: unknown): OwnPlan => {
+  const o = isObj(input) ? input : {}
+  const title = own(o, 'title')
+  const rawTasks = own(o, 'tasks')
+  const rawDone = own(o, 'done')
+  const base = isNewPlan(prev, title) || !prev ? blankPlan() : prev
+  const tasks: PlanTask[] = Array.isArray(rawTasks)
+    ? rawTasks
+        .filter((t): t is Obj => isObj(t) && str(own(t, 'title')) !== '')
+        .slice(0, MAX_TASKS)
+        .map(t => ({ title: str(own(t, 'title')), hint: levelOf(own(t, 'level')) }))
+    : base.tasks
+  const total = tasks.length || base.total
+  const done = Math.min(total || Infinity, Math.max(0, Math.round(isNum(rawDone) ? rawDone : base.done)))
+  const isFinished = own(o, 'finished') === true
+  return {
+    title: str(title) || base.title,
+    tasks,
+    total,
+    done: isFinished ? total : done,
+    isFinished,
+  }
+}
+
+/** '2/5 · Z3' (the level of the task being worked on), '✓' when finished, '…' with no tasks. */
+export const planLabel = (p: OwnPlan): string => {
+  if (p.isFinished) return '✓'
+  if (!p.total) return '…'
+  const hint = p.tasks[p.done]?.hint
+  return `${p.done}/${p.total}${hint ? ' · ' + hint : ''}`
+}
+
+// A foreign plan: an object with a string title and numeric total and done; anything else is null.
+const foreignPlan = (
+  value: unknown,
+  source: PlanView['source'],
+  hintOf: (t: Obj) => string,
+): PlanView | null => {
+  if (!isObj(value)) return null
+  const title = own(value, 'title')
+  const total = own(value, 'total')
+  const done = own(value, 'done')
+  if (typeof title !== 'string' || !isNum(total) || !isNum(done)) return null
+  const raw = own(value, 'tasks')
+  const tasks: PlanTask[] = Array.isArray(raw)
+    ? raw
+        .slice(0, MAX_TASKS * 4)
+        .filter((t): t is Obj => isObj(t) && str(own(t, 'title')) !== '')
+        .slice(0, MAX_TASKS)
+        .map(t => ({ title: str(own(t, 'title')), hint: hintOf(t) }))
+    : []
+  const tot = count(total, 10_000) || tasks.length
+  const isFinished = own(value, 'isFinished') === true
+  return { source, title: str(title), tasks, total: tot, done: isFinished ? tot : Math.min(tot, count(done, 10_000)), isFinished }
+}
+
+/** kawkas-rules' state `plan` (band.tsx's `Plan`). */
+export const fromKawkasRules = (value: unknown): PlanView | null => foreignPlan(value, 'kawkas-rules', t => levelOf(own(t, 'level')))
+
+/** savvy-progress's state `flow` (its `Flow`); the task's tier is the hint. */
+export const fromSavvy = (value: unknown): PlanView | null => foreignPlan(value, 'savvy-progress', t => str(own(t, 'tier'), 20))
+
+/** The first unfinished of own, savvy, kawkas-rules; else the first finished in that order; else null. */
+export const pickPlan = (ownPlan: OwnPlan | null, kawkasRules: PlanView | null, savvy: PlanView | null): PlanView | null => {
+  const list: PlanView[] = [
+    ...(ownPlan ? [{ ...ownPlan, source: 'own' as const }] : []),
+    ...(savvy ? [savvy] : []),
+    ...(kawkasRules ? [kawkasRules] : []),
+  ]
+  return list.find(p => !p.isFinished) ?? list[0] ?? null
+}
+
+/** '' for no plan or a finished one, else `${source}:${title}`. */
+export const planSigOf = (plan: PlanView | null): string => (plan && !plan.isFinished ? `${plan.source}:${plan.title}` : '')
+
+/** savvy-progress's `agents`: their self-reported steps fill a run of ours that has none of its own. */
+export const withForeignSteps = (flock: Flock, savvyAgents: unknown): Flock => {
+  if (!Array.isArray(savvyAgents)) return flock
+  const steps = new Map<string, { done: number; total: number; note: string }>()
+  for (const a of savvyAgents.slice(0, MAX_FOREIGN)) {
+    if (!isObj(a)) continue
+    const agentId = own(a, 'agentId')
+    const total = own(a, 'stepTotal')
+    const done = own(a, 'stepDone')
+    if (typeof agentId !== 'string' || !agentId || (!isNum(total) && !isNum(done))) continue
+    const t = count(total, MAX_STEPS)
+    const d = count(done, MAX_STEPS)
+    steps.set(agentId, { total: t, done: t ? Math.min(t, d) : d, note: str(own(a, 'stepNote')) })
+  }
+  if (!steps.size) return flock
+  let isChanged = false
+  const runs = flock.runs.map((r): Run => {
+    const s = r.agentId !== undefined ? steps.get(r.agentId) : undefined
+    if (!s || r.stepTotal !== undefined || r.stepDone !== undefined) return r
+    isChanged = true
+    return { ...r, stepTotal: s.total, stepDone: s.done, ...(s.note ? { stepNote: s.note } : {}) }
+  })
+  return isChanged ? { ...flock, runs } : flock
+}
+
+// ---- the view
+
+/** A run's progress 0..1: done 1; steps known stepDone/stepTotal (at most 0.95 while running); failed without steps 0.4; else null. */
+const pctOf = (r: Run): number | null => {
+  if (r.status === 'done') return 1
+  if (r.stepTotal) {
+    const p = Math.min(1, Math.max(0, (r.stepDone ?? 0) / r.stepTotal))
+    return r.status === 'running' ? Math.min(0.95, p) : p
+  }
+  return r.status === 'failed' ? 0.4 : null
+}
+
+const elapsed = (r: Run, at: number): number => (r.endedAt ?? Math.max(at, r.startedAt)) - r.startedAt
+
+const metaOf = (r: Run, s: Strings): string => (r.effort ? `${modelName(r.model)} · ${effortWord(s, r.effort)}` : modelName(r.model))
+
+const runRow = (r: Run, s: Strings, at: number): RowView => ({
+  key: r.id,
+  state: r.status,
+  costume: r.costume,
+  ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}),
+  title: r.description,
+  costumeName: s.costume[r.costume] ?? r.costume,
+  meta: metaOf(r, s),
+  pct: pctOf(r),
+  steps: r.stepTotal ? `${r.stepDone ?? 0}/${r.stepTotal}` : '',
+  note: r.stepNote ?? '',
+  ctxPct: r.contextMax > 0 ? Math.min(100, Math.max(0, Math.round((r.contextTokens / r.contextMax) * 100))) : 0,
+  tokens: fmtTokens(r.tokens),
+  cost: '≈' + fmtCost(r.costUsd),
+  time: fmtTime(elapsed(r, at)),
+  statusWord: s.status[r.status],
+})
+
+const plannedRow = (t: PlanTask, n: number, s: Strings): RowView => ({
+  key: `plan:${n}`,
+  state: 'planned',
+  costume: null,
+  title: t.title,
+  costumeName: s.asleep,
+  meta: t.hint,
+  pct: null,
+  steps: '',
+  note: '',
+  ctxPct: 0,
+  tokens: '',
+  cost: '',
+  time: '',
+  statusWord: s.status.planned,
+})
+
+/** Everything the band draws, or null when there is no plan and no visible run. */
+export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, lang: Lang): FlockView | null => {
+  const s = stringsOf(lang)
+  const visible = flock.runs.filter(r => r.epoch === flock.epoch || r.status === 'running')
+  if (!plan && !visible.length) return null
+
+  const running = visible.filter(r => r.status === 'running')
+  const failed = visible.filter(r => r.status === 'failed')
+  const done = visible.filter(r => r.status === 'done')
+
+  // Planned: the plan's tasks from `done` on that no run took, less one for each running run that matches no task.
+  const taken = new Set(visible.map(r => norm(r.description)))
+  const titles = new Set((plan?.tasks ?? []).map(t => norm(t.title)))
+  const unmatched = running.filter(r => !titles.has(norm(r.description))).length
+  const open =
+    plan && !plan.isFinished
+      ? plan.tasks
+          .map((t, n) => ({ t, n }))
+          .slice(plan.done)
+          .filter(({ t }) => !taken.has(norm(t.title)))
+      : []
+  const planned = open.slice(Math.min(open.length, unmatched))
+
+  // Rows: running (oldest first), failed, done (latest first), planned.
+  const latest = (a: Run, b: Run) => (b.endedAt ?? 0) - (a.endedAt ?? 0)
+  const allRows: RowView[] = [
+    ...[...running].sort((a, b) => a.startedAt - b.startedAt).map(r => runRow(r, s, at)),
+    ...[...failed].sort(latest).map(r => runRow(r, s, at)),
+    ...[...done].sort(latest).map(r => runRow(r, s, at)),
+    ...planned.map(({ t, n }) => plannedRow(t, n, s)),
+  ]
+  const rows = allRows.slice(0, MAX_ROWS)
+
+  // Birds and segments: visible runs in spawn order; when cutting, running ones stay first, then the latest.
+  const keep = new Set<Run>()
+  for (const r of running) if (keep.size < MAX_BIRDS) keep.add(r)
+  for (const r of [...visible].reverse()) if (keep.size < MAX_BIRDS) keep.add(r)
+  const shown = visible.filter(r => keep.has(r))
+  const birds: BirdView[] = shown.map(r => ({ costume: r.costume, state: r.status, ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}) }))
+  const segments: SegmentView[] = shown.map(r => ({ costume: r.costume, state: r.status as RunStatus, pct: pctOf(r) }))
+
+  const meanOfRuns = (): number =>
+    visible.length ? visible.reduce((sum, r) => sum + (r.status === 'done' ? 1 : r.status === 'failed' ? 0 : (pctOf(r) ?? 0)), 0) / visible.length : 0
+  const raw =
+    plan && plan.isFinished
+      ? 1
+      : plan && plan.total > 0
+        ? (plan.done + running.reduce((sum, r) => sum + (pctOf(r) ?? 0), 0)) / plan.total
+        : meanOfRuns()
+  const isFinished = plan ? plan.isFinished : visible.length > 0 && !running.length
+  const whole = Math.max(0, Math.min(100, Math.round(raw * 100)))
+  const percent = isFinished ? (plan ? 100 : whole) : Math.min(99, whole)
+
+  const cost = visible.reduce((sum, r) => sum + r.costUsd, 0)
+  const tokens = visible.reduce((sum, r) => sum + r.tokens, 0)
+  const time = visible.length
+    ? Math.max(...visible.map(r => r.endedAt ?? Math.max(at, r.startedAt))) - Math.min(...visible.map(r => r.startedAt))
+    : 0
+
+  return {
+    sig: `${flock.epoch}|${planSigOf(plan)}|${visible.length}`,
+    line: {
+      birds,
+      hiddenBirds: visible.length - shown.length,
+      planned: planned.length,
+      segments,
+      percent,
+      isRunning: running.length > 0,
+      isFinished,
+      isOpen: ui.isOpen === true,
+      summary: s.summary({ running: running.length, done: done.length, failed: failed.length, planned: planned.length, percent }),
+    },
+    header: {
+      title: plan?.title || s.title,
+      cost: '≈' + fmtCost(cost),
+      tokens: `${fmtTokens(tokens)} ${s.tokensWord}`,
+      time: fmtTime(time),
+      hiddenRows: allRows.length - rows.length,
+    },
+    rows,
+  }
+}
+
+// ---- terminal and briefs
+
+/** A terminal bar: `pct` 0..1 (null = nothing known) over `width` cells, '███░░'. */
+export const barText = (pct: number | null, width: number): string => {
+  const w = Math.max(1, Math.min(200, Math.round(num(width))))
+  const filled = pct === null || !isNum(pct) ? 0 : Math.round(Math.max(0, Math.min(1, pct)) * w)
+  return '█'.repeat(filled) + '░'.repeat(w - filled)
+}
+
+/** One paragraph for the end of a subagent's brief: how to report steps with `tool`. */
+export const stepBrief = (tool: string): string =>
+  `\n\nProgress reporting: call \`${tool}\` with \`total\` (your plan in 3-8 steps) and \`done: 0\` together with your first tool calls; ` +
+  `then call it with \`done\` and a few-word \`note\` as each step ends. Always send it in the same message as other tool calls, ` +
+  `never in a message of its own. It only draws a progress bar.`
