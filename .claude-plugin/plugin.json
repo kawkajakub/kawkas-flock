@@ -1,0 +1,40 @@
+{
+  "name": "kawkas-flock",
+  "version": "0.1.0",
+  "description": "Kawka's Flock (Stadko kawek) for Claude Code: one line above the prompt with a flock of pixel-art jackdaws in costumes, one per subagent, that opens into a list with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress.",
+  "author": { "name": "Kawka" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Labels of the band: pl (Polish) or en (English)",
+      "default": "pl",
+      "options": ["pl", "en"]
+    },
+    "hideOthers": {
+      "type": "string",
+      "title": "Replace the other progress bands",
+      "description": "yes: hide the rows of kawkas-rules and savvy-progress and keep the savvy-progress agents panel closed, since the flock shows the same; no: leave them",
+      "default": "yes",
+      "options": ["yes", "no"]
+    },
+    "ownTools": {
+      "type": "string",
+      "title": "Own progress and step tools",
+      "description": "auto: add the flock's own tools only where kawkas-rules (progress) or savvy-progress (step) does not already provide one; always; never",
+      "default": "auto",
+      "options": ["auto", "always", "never"]
+    },
+    "stepReports": {
+      "type": "string",
+      "title": "Ask subagents for step reports",
+      "description": "all: every subagent is asked, in one line of its brief, to report its steps so its bar can fill; off: only agents that report on their own",
+      "default": "all",
+      "options": ["all", "off"]
+    }
+  },
+  "homepage": "https://github.com/kawkajakub/kawkas-flock",
+  "repository": "https://github.com/kawkajakub/kawkas-flock",
+  "license": "MIT"
+}

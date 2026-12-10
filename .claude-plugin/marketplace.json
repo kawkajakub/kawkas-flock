@@ -1,0 +1,18 @@
+{
+  "name": "kawkas-flock",
+  "owner": {
+    "name": "Kawka"
+  },
+  "metadata": {
+    "description": "Kawka's Flock: a flock of costumed pixel-art jackdaws that shows subagents and plan progress in Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "kawkas-flock",
+      "source": "./",
+      "description": "Kawka's Flock (Stadko kawek) for Claude Code: one line above the prompt with a flock of pixel-art jackdaws in costumes, one per subagent, that opens into a list with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress.",
+      "version": "0.1.0",
+      "category": "mod"
+    }
+  ]
+}
