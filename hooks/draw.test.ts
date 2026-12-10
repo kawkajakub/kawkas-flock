@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
 import { COSTUME_KEYS } from './keys'
 import { COSTUME_COLOR } from './costumes'
-import { headerSvg, lineSvg, rowSvg } from './draw'
+import { PANE_PLAN_H, PANE_ROW_H, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, rowSvg } from './draw'
 
 const AT = 1_000_000
 const STATES: readonly BirdState[] = ['running', 'done', 'failed', 'planned']
@@ -170,4 +170,42 @@ test('sprite paths hold whole pixels only', () => {
   for (const s of [lineSvg(line(birds, []), 777, AT), ...COSTUME_KEYS.map(k => rowSvg(row(k, 'running', { pct: .37 }), 613, AT))]) {
     for (const m of s.matchAll(/<path fill="[^"]+"(?: opacity="[^"]+")? d="([^"]+)"/g)) expect(m[1]).toMatch(/^(M-?\d+ -?\d+h-?\d+v-?\d+h-?\d+z)+$/)
   }
+})
+
+// ---- the side pane (layout A)
+
+const WORDS = { cost: 'Koszt', tokens: 'Tokeny', time: 'Czas', ctx: 'kontekst' }
+
+test('pane: every costume in every state draws a clean row of the right height', () => {
+  for (const k of COSTUME_KEYS) for (const st of STATES) for (const w of [240, 440, 900]) {
+    const s = paneRowSvg(row(k, st, { note: 'przeglądam klatki' }), w, AT, WORDS)
+    clean(s)
+    expect(s).toContain(`height="${st === 'planned' ? PANE_PLAN_H : PANE_ROW_H}"`)
+    expect(s.length).toBeLessThanOrEqual(16_000)
+  }
+})
+
+test('pane: a row shows steps with the note, context word and costume colour', () => {
+  const s = paneRowSvg(row('astro', 'running', { note: 'przeglądam klatki' }), 440, AT, WORDS)
+  expect(s).toContain('3/5 · przeglądam klatki')
+  expect(s).toContain('kontekst 34%')
+  expect(s).toContain(COSTUME_COLOR.astro)
+  const failed = paneRowSvg(row('pirat', 'failed', { statusWord: 'nie wyszło' }), 440, AT, WORDS)
+  expect(failed).toContain('nie wyszło')
+  expect(failed).toContain('class="gray"')
+})
+
+test('pane: the header has the title and three tiles', () => {
+  const s = paneHeaderSvg({ title: 'Odcinek 3 — montaż', cost: '≈$1.27', tokens: '412k tokenów', time: '6:40', hiddenRows: 2 }, 440, WORDS)
+  clean(s)
+  for (const t of ['Odcinek 3 — montaż', 'Koszt', '≈$1.27', 'Tokeny', '>412k<', 'Czas', '6:40', '+2']) expect(s).toContain(t)
+  expect((s.match(/class="tile"/g) ?? []).length).toBe(3)
+})
+
+test('pane: bad input still draws, escaped', () => {
+  const bad = { title: '<x>&', cost: 5, tokens: null, time: {}, hiddenRows: NaN } as unknown as HeaderView
+  clean(paneHeaderSvg(bad, NaN, null as unknown as typeof WORDS))
+  const r = paneRowSvg({ ...row('kucharz', 'running'), title: '<b>"x"</b>', costume: 'nope' } as unknown as RowView, -5, NaN, WORDS)
+  clean(r)
+  expect(r).not.toContain('<b>')
 })

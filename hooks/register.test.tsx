@@ -5,6 +5,7 @@ import type { On } from 'claude-code'
 import type { Flock } from '../types'
 
 const PLUGIN = 'kawkas-flock'
+const PANE_ID = 'kawkas-flock'
 const PROGRESS = 'mcp__kawkas-flock__progress'
 const STEP = 'mcp__kawkas-flock__step'
 const T0 = Date.parse('2026-12-10T10:00:00Z')
@@ -19,20 +20,26 @@ const BAND = {
   scroll: { offset: 0, bodyRows: 30 },
   view: {},
 }
+const PANE = { title: 'Stadko kawek', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }
 
 const USAGE = { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
 
 type Setup = { tools?: string[]; spawn?: 'deny'; agents?: { id: string; taskStatus: string }[] }
 
-// Module scope: each test starts it again in `start`.
+// Module scope: each test starts them again in `start`.
 let written = new Map<string, { value: unknown; lasts?: string }>()
 // The prompts subagents were started with, as they reached the engine.
 let prompts: string[] = []
+// Panes: every open asked for (in order), and the ones open now.
+let opens: string[] = []
+let panes = new Set<string>()
 
 /** A session started on a mocked clock; `registered` lists the tool names the plugin registered. */
 async function start($: Engine, on: On, setup: Setup = {}) {
   written = new Map()
   prompts = []
+  opens = []
+  panes = new Set()
   const clock = mock.clock(on, { now: T0 })
   const registered: string[] = []
   // The test's $ reads no state: what the plugin writes is recorded on the way down instead.
@@ -46,6 +53,17 @@ async function start($: Engine, on: On, setup: Setup = {}) {
     registered.push(String((e as { name?: string }).name))
     return { value: { tool: `mcp__${PLUGIN}__${(e as { name?: string }).name}` } } as never
   })
+  on('command.register', () => ({ value: { command: 'kawki' } }) as never)
+  on('ui.open', (_$, e) => {
+    opens.push(e.id)
+    panes.add(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', (_$, e) => {
+    panes.delete((e as { id: string }).id)
+    return { value: undefined } as never
+  })
+  on('ui.panes', () => ({ value: [...panes].map(id => ({ id, title: id })) }) as never)
   on('agent.list', () => ({ value: setup.agents ?? [] }) as never)
   on('agent.spawn', (_$, e) => (prompts.push(e.prompt), setup.spawn === 'deny' ? { deny: 'no' } : { model: 'claude-opus-5-5', agentId: `agent-${e.tool_use_id}` }))
   on('turn.step', async function* (_$, e) {
@@ -54,6 +72,8 @@ async function start($: Engine, on: On, setup: Setup = {}) {
   on('turn.complete', () => ({ text: '' }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
   await $.session.start({ source: 'startup', cwd: '/', surface: 'desktop', isInteractive: true } as never)
+  // The own tools are decided half a second after the start, once the other plugins registered theirs.
+  await clock.advance(600)
   return { clock, registered }
 }
 
@@ -77,15 +97,21 @@ async function step($: Engine, id: string) {
   }
 }
 
-const mountBand = ($: Engine, surface: (typeof SURFACES)[number], props: Partial<typeof BAND> = {}) =>
-  $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: { ...BAND, ...props } as never })
+const mountPane = ($: Engine, surface: (typeof SURFACES)[number]) =>
+  $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE_ID, props: PANE as never })
+
+const kawki = ($: Engine, args = '') => $.command.run({ command: 'kawki', args } as never) as Promise<{ text?: string }>
 
 const flockOf = (): Flock => (written.get('flock')?.value as Flock | undefined) ?? { runs: [], deck: [], epoch: 0, planSig: '' }
+const nowOf = () => (written.get('now')?.value as number | undefined) ?? 0
+
+const svgText = async (ui: Awaited<ReturnType<typeof mountPane>>) =>
+  (await ui.findAll({ type: 'Svg' })).map(el => `${String(el.props.alt)}\n${String(el.props.source)}`).join('\n')
 
 for (const surface of SURFACES) {
-  test(`${surface}: a reported plan draws the band`, async ($, on) => {
+  test(`${surface}: the pane shows the header, each agent and the planned tasks`, async ($, on) => {
     await start($, on)
-    const reported = await $.tool.call({
+    await $.tool.call({
       tool: PROGRESS,
       title: 'Nowy odcinek',
       tasks: [
@@ -93,30 +119,36 @@ for (const surface of SURFACES) {
         { title: 'Piszę scenariusz', level: 'Z3' },
       ],
     } as never)
-    expect(reported).toMatchObject({ result: 'ok: 0/2 · Z2' })
+    await spawn($, '1', 'Szukam źródeł')
+    await step($, '1')
+    await $.tool.call({ tool: STEP, agentId: 'agent-1', total: 4, done: 2, note: 'czytam' } as never)
 
-    const ui = await mountBand($, surface)
-    const svgs = await ui.findAll({ type: 'Svg' })
+    const ui = await mountPane($, surface)
     if (surface === 'desktop') {
-      expect(svgs.length).toBe(1)
-      expect(String(svgs[0]?.props.alt)).toContain('+2 w planie')
+      const svgs = await ui.findAll({ type: 'Svg' })
+      // header + one agent + one planned task
+      expect(svgs.length).toBe(3)
+      const all = await svgText(ui)
+      expect(all).toContain('Nowy odcinek')
+      expect(all).toContain('Koszt')
+      expect(all).toContain('Szukam źródeł')
+      expect(all).toContain('2/4 · czytam')
+      expect(all).toContain('2. Piszę scenariusz')
+      expect(svgs.every(el => [...String(el.props.alt)].length <= 39)).toBe(true)
     } else {
-      expect(svgs.length).toBe(0)
-      expect(await ui.find({ type: 'Text', text: /\+2/ })).toBeDefined()
-      expect(await ui.find({ type: 'Text', text: /0%/ })).toBeDefined()
+      expect((await ui.findAll({ type: 'Svg' })).length).toBe(0)
+      expect(await ui.find({ type: 'Text', text: /Nowy odcinek/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Szukam źródeł/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /2\/4 · czytam/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /2\. Piszę scenariusz/ })).toBeDefined()
     }
-    expect(await ui.find({ key: 'flock-toggle' })).toBeDefined()
-    expect(await ui.find({ key: 'flock-dismiss' })).toBeDefined()
     await ui.unmount()
   })
 
-  test(`${surface}: a subagent cannot report the plan`, async ($, on) => {
+  test(`${surface}: an idle pane says so`, async ($, on) => {
     await start($, on)
-    const got = await $.tool.call({ tool: PROGRESS, agentId: 'agent-x', title: 'Hijack', tasks: [{ title: 'x', level: 'Z1' }] } as never)
-    expect(got).toMatchObject({ result: 'ignored: only the main session reports the plan' })
-    const ui = await mountBand($, surface)
-    // Nothing to draw: no plan and no run, so the engine's own answer stands.
-    expect(await ui.find({ key: 'flock-toggle' })).toBeUndefined()
+    const ui = await mountPane($, surface)
+    expect(await ui.find({ type: 'Text', text: /żadna kawka/ })).toBeDefined()
     await ui.unmount()
   })
 
@@ -131,17 +163,15 @@ for (const surface of SURFACES) {
     const got = await $.tool.call({ tool: PROGRESS, title: 'T'.repeat(1000), tasks, done: 1e9 } as never)
     expect(String((got as { result?: unknown }).result)).toMatch(/^ok: /)
     await $.tool.call({ tool: PROGRESS, ...JSON.parse('{"__proto__": {"polluted": true}, "done": "x"}') } as never)
-    const ui = await mountBand($, surface)
-    await ui.press({ key: 'flock-toggle' })
-    expect(await ui.find({ key: 'flock-toggle' })).toBeDefined()
-    const drawn = (await ui.findAll({ type: 'Svg' })).map(el => String(el.props.source)).join('')
+    const ui = await mountPane($, surface)
+    const drawn = await svgText(ui)
     expect(drawn).not.toContain('<b>')
     expect(drawn).not.toContain('[object')
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
     await ui.unmount()
   })
 
-  test(`${surface}: spawn, steps and completion show up`, async ($, on) => {
+  test(`${surface}: spawn, steps and completion show up, the failed one marked`, async ($, on) => {
     await start($, on)
     await spawn($, '1', 'Szukam źródeł')
     await spawn($, '2', 'Piszę scenariusz')
@@ -161,46 +191,78 @@ for (const surface of SURFACES) {
     // Runs come back after a reload, a resume or a fork.
     expect(written.get('flock')?.lasts).toBe('transcript')
 
-    const ui = await mountBand($, surface)
-    await ui.press({ key: 'flock-toggle' })
+    const ui = await mountPane($, surface)
     if (surface === 'desktop') {
-      const alts = (await ui.findAll({ type: 'Svg' })).map(el => String(el.props.alt))
-      expect(alts.length).toBe(4)
-      // header and rows first, the line last
-      expect(alts.slice(0, -1).every(a => [...a].length <= 39)).toBe(true)
-      expect(alts.some(a => a.includes('Szukam źródeł'))).toBe(true)
-      expect(alts.some(a => a.includes('1 gotowe') && a.includes('1 nie wyszło'))).toBe(true)
-      const sources = (await ui.findAll({ type: 'Svg' })).map(el => String(el.props.source)).join('')
-      expect(sources).toContain('#D0453F')
+      const all = await svgText(ui)
+      expect(all).toContain('nie wyszło')
+      expect(all).toContain('#D0453F')
     } else {
-      expect(await ui.find({ type: 'Text', text: /Szukam źródeł/ })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: /✗/ })).toBeDefined()
-      expect(await ui.find({ type: 'Text', text: /nie wyszło|✗/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /✓/ })).toBeDefined()
     }
     await ui.unmount()
   })
 
-  test(`${surface}: the toggle opens and closes the list, dismiss hides until the next spawn`, async ($, on) => {
+  test(`${surface}: a kawkas-rules plan shows in the pane`, async ($, on) => {
+    on('state.get', { plugin: 'kawkas-rules', key: 'plan' } as never, () =>
+      ({
+        value: {
+          value: { title: 'Plan z reguł', tasks: [{ title: 'A', level: 'Z1' }, { title: 'B', level: 'Z2' }, { title: 'C', level: 'Z3' }], total: 3, done: 1, running: 0, isFinished: false },
+          version: 1,
+        },
+      }) as never,
+    )
     await start($, on)
-    await spawn($, '1')
-    await spawn($, '2')
-    const ui = await mountBand($, surface)
-    const count = async () =>
-      surface === 'desktop' ? (await ui.findAll({ type: 'Svg' })).length : (await ui.findAll({ type: 'Text', text: /Task [12]/ })).length
-    const closed = await count()
-    await ui.press({ key: 'flock-toggle' })
-    const open = await count()
-    expect(open).toBeGreaterThan(closed)
-    await ui.press({ key: 'flock-toggle' })
-    expect(await count()).toBe(closed)
+    const ui = await mountPane($, surface)
+    if (surface === 'desktop') expect(await svgText(ui)).toContain('Plan z reguł')
+    else expect(await ui.find({ type: 'Text', text: /Plan z reguł/ })).toBeDefined()
+    await ui.unmount()
+  })
 
-    await ui.press({ key: 'flock-dismiss' })
-    expect(await ui.find({ key: 'flock-toggle' })).toBeUndefined()
-    await spawn($, '3')
-    expect(await ui.find({ key: 'flock-toggle' })).toBeDefined()
+  test(`${surface}: nothing above the prompt any more`, async ($, on) => {
+    await start($, on)
+    await $.tool.call({ tool: PROGRESS, title: 'Plan', tasks: [{ title: 'A', level: 'Z1' }] } as never)
+    await spawn($, '1')
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND as never })
+    expect(await ui.findAll({ type: 'Svg' })).toEqual([])
+    expect(await ui.findAll({ type: 'Button' })).toEqual([])
+    expect(await ui.find({ type: 'Text', text: /Plan|Task 1|%/ })).toBeUndefined()
     await ui.unmount()
   })
 }
+
+test('a subagent cannot report the plan', async ($, on) => {
+  await start($, on)
+  const got = await $.tool.call({ tool: PROGRESS, agentId: 'agent-x', title: 'Hijack', tasks: [{ title: 'x', level: 'Z1' }] } as never)
+  expect(got).toMatchObject({ result: 'ignored: only the main session reports the plan' })
+  expect(written.has('plan')).toBe(false)
+})
+
+test('the pane opens by itself once per batch', async ($, on) => {
+  await start($, on)
+  await spawn($, '1')
+  await spawn($, '2')
+  expect(opens).toEqual([PANE_ID])
+  // The person closes it: further agents of the same batch leave it shut.
+  panes.delete(PANE_ID)
+  await spawn($, '3')
+  expect(opens).toEqual([PANE_ID])
+  // A new batch (nothing running, no plan) opens it again.
+  for (const id of ['1', '2', '3']) await complete($, id, 'answer')
+  await spawn($, '4')
+  expect(opens).toEqual([PANE_ID, PANE_ID])
+})
+
+test('/kawki toggles the pane, /kawki open brings it forward', async ($, on) => {
+  await start($, on)
+  expect((await kawki($)).text).toBe('Stadko kawek otwarte.')
+  expect(panes.has(PANE_ID)).toBe(true)
+  expect((await kawki($)).text).toBe('Stadko kawek zamknięte.')
+  expect(panes.has(PANE_ID)).toBe(false)
+  expect((await kawki($, 'open')).text).toBe('Stadko kawek otwarte.')
+  expect((await kawki($, 'open')).text).toBe('Stadko kawek otwarte.')
+  expect(panes.has(PANE_ID)).toBe(true)
+})
 
 test('13 spawns: 12 different costumes, then a new cycle', async ($, on) => {
   await start($, on)
@@ -212,11 +274,11 @@ test('13 spawns: 12 different costumes, then a new cycle', async ($, on) => {
   expect(first).toContain(flock.runs[12]?.costume)
 })
 
-test('a denied spawn changes nothing', async ($, on) => {
+test('a denied spawn changes nothing and opens nothing', async ($, on) => {
   await start($, on, { spawn: 'deny' })
   await spawn($, '1')
-  const flock = flockOf()
-  expect(flock?.runs ?? []).toEqual([])
+  expect(flockOf().runs).toEqual([])
+  expect(opens).toEqual([])
 })
 
 test('ownTools auto: no own progress beside kawkas-rules, no own step beside savvy-progress', async ($, on) => {
@@ -224,88 +286,14 @@ test('ownTools auto: no own progress beside kawkas-rules, no own step beside sav
   expect(registered).toEqual(['step'])
 })
 
+test('ownTools auto: nothing registered, so nothing to take away, when both plugins provide the tools', async ($, on) => {
+  const { registered } = await start($, on, { tools: ['mcp__kawkas-rules__progress', 'mcp__savvy-progress__step'] })
+  expect(registered).toEqual([])
+})
+
 test('ownTools auto: both own tools when neither plugin is there', async ($, on) => {
   const { registered } = await start($, on, { tools: [] })
   expect(registered.sort()).toEqual(['progress', 'step'])
-})
-
-for (const surface of SURFACES) {
-  test(`${surface}: a kawkas-rules plan shows in the band`, async ($, on) => {
-    on('state.get', { plugin: 'kawkas-rules', key: 'plan' } as never, () =>
-      ({
-        value: {
-          value: { title: 'Plan z reguł', tasks: [{ title: 'A', level: 'Z1' }, { title: 'B', level: 'Z2' }, { title: 'C', level: 'Z3' }], total: 3, done: 1, running: 0, isFinished: false },
-          version: 1,
-        },
-      }) as never,
-    )
-    await start($, on)
-    const ui = await mountBand($, surface)
-    await ui.press({ key: 'flock-toggle' })
-    if (surface === 'desktop') {
-      const sources = (await ui.findAll({ type: 'Svg' })).map(el => String(el.props.source)).join('')
-      expect(sources).toContain('Plan z reguł')
-    } else {
-      expect(await ui.find({ type: 'Text', text: /\+2/ })).toBeDefined()
-    }
-    await ui.unmount()
-  })
-}
-
-const tree = (text: string) => ({ type: 'Text', props: {}, children: [text] })
-
-test('AbovePromptList: the other bands go only while ours is there', async ($, on) => {
-  const seen: string[][] = []
-  on('ui.render', { component: 'AbovePromptList' } as never, (($: unknown, e: { props: { rows: { plugin: string }[] } }, next: (e: unknown) => unknown) => {
-    seen.push(e.props.rows.map(r => r.plugin))
-    return next(e)
-  }) as never)
-  await start($, on)
-  await spawn($, '1')
-  const props = (plugins: string[]) => ({ ...BAND, rows: plugins.map(plugin => ({ plugin, tree: tree(plugin) })) })
-
-  const withOurs = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePromptList', props: props(['kawkas-rules', PLUGIN, 'savvy-progress', 'other']) as never })
-  await withOurs.unmount()
-  const without = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePromptList', props: props(['kawkas-rules', 'savvy-progress', 'other']) as never })
-  await without.unmount()
-
-  expect(seen.at(-2)).toEqual(['other', PLUGIN])
-  expect(seen.at(-1)).toEqual(['kawkas-rules', 'savvy-progress', 'other'])
-})
-
-test('clock: now ticks only while the list is open and a bird runs', async ($, on) => {
-  const { clock } = await start($, on)
-  await spawn($, '1')
-  const nowOf = async () => (written.get('now')?.value as number | undefined) ?? 0
-  await clock.advance(3000)
-  expect(await nowOf()).toBe(0)
-
-  const ui = await mountBand($, 'desktop')
-  await ui.press({ key: 'flock-toggle' })
-  await clock.advance(3000)
-  expect(await nowOf()).toBe(T0 + 6000)
-  await ui.unmount()
-})
-
-test('a dismissed band stops hiding the other bands', async ($, on) => {
-  const seen: string[][] = []
-  on('ui.render', { component: 'AbovePromptList' } as never, (($: unknown, e: { props: { rows: { plugin: string }[] } }, next: (e: unknown) => unknown) => {
-    seen.push(e.props.rows.map(r => r.plugin))
-    return next(e)
-  }) as never)
-  await start($, on)
-  await spawn($, '1')
-  const rows = ['kawkas-rules', PLUGIN, 'savvy-progress'].map(plugin => ({ plugin, tree: tree(plugin) }))
-  const list = () => $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePromptList', props: { ...BAND, rows } as never })
-
-  await (await list()).unmount()
-  expect(seen.at(-1)).toEqual([PLUGIN])
-  const ui = await mountBand($, 'desktop')
-  await ui.press({ key: 'flock-dismiss' })
-  expect(await ui.find({ key: 'flock-toggle' })).toBeUndefined()
-  await ui.unmount()
-  await (await list()).unmount()
-  expect(seen.at(-1)).toEqual(['kawkas-rules', PLUGIN, 'savvy-progress'])
 })
 
 test('a new session closes runs whose completion was missed, by the task status', async ($, on) => {
@@ -339,16 +327,29 @@ test('stepReports all: own step tool otherwise; skipped for savvy workers and br
   expect(prompts.slice(1)).toEqual(['Call mcp__savvy-progress__step as you go.', 'Call mcp__kawkas-flock__step as you go.', 'Do the thing.'])
 })
 
+test('clock: now ticks only while the pane is open and a bird runs', async ($, on) => {
+  const { clock } = await start($, on)
+  await spawn($, '1')
+  panes.delete(PANE_ID)
+  const before = nowOf()
+  await clock.advance(3000)
+  expect(nowOf()).toBe(before)
+
+  await kawki($, 'open')
+  await clock.advance(3000)
+  expect(nowOf()).toBe(T0 + 6000)
+})
+
 test('clock: after a bird finishes, now ticks a moment so the cuckoo ends, then stops', async ($, on) => {
   const { clock } = await start($, on)
   await spawn($, '1')
+  panes.delete(PANE_ID)
   await complete($, '1', 'answer')
-  const nowOf = () => (written.get('now')?.value as number | undefined) ?? 0
   await clock.advance(2000)
   expect(nowOf()).toBe(T0 + 2000)
   await clock.advance(10_000)
   const settled = nowOf()
-  expect(settled).toBeGreaterThan(T0 + 2600)
+  expect(settled).toBeGreaterThan(T0 + 600 + 2600)
   await clock.advance(10_000)
   expect(nowOf()).toBe(settled)
 })

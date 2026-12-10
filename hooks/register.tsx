@@ -1,9 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, PlanView, Run, RunStatus, Ui } from '../types'
+import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, PlanView, RowView, Run, RunStatus, Ui } from '../types'
 import { COSTUME_COLOR } from './costumes'
-import { DONE_MS, HEAD_H, LINE_H, ROW_H, headerSvg, lineSvg, rowSvg } from './draw'
+import { DONE_MS, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, paneHeaderSvg, paneRowSvg } from './draw'
+import type { PaneWords } from './draw'
 import { COSTUME_KEYS } from './keys'
 import {
   barText,
@@ -23,13 +24,16 @@ import {
   withForeignSteps,
 } from './model'
 
-// The engine side of the flock: state, hooks, the two tools and the band. All logic lives in model.ts (pure) and
-// all drawing in draw.ts (pure); this module reads state, calls them, and writes state back.
+// The engine side of the flock: state, hooks, the two tools, the `/kawki` command and the side pane. All logic lives
+// in model.ts (pure) and all drawing in draw.ts (pure); this module reads state, calls them, and writes state back.
+// Above the prompt the flock draws nothing: the Kawka's Rules and savvy-progress bands stay as they are.
 
-const PLUGIN = 'kawkas-flock'
+const PANE = 'kawkas-flock'
 
 const flockAtom = atom({ plugin: 'kawkas-flock', key: 'flock' } as const, emptyFlock())
 const planAtom = atom({ plugin: 'kawkas-flock', key: 'plan' } as const, null)
+// `ui.dismissed` holds the batch (epoch) the pane last opened itself for, so it opens by itself once per batch;
+// `ui.isOpen` is unused since the flock moved from the band to the pane.
 const uiAtom = atom({ plugin: 'kawkas-flock', key: 'ui' } as const, { isOpen: false, dismissed: '' })
 const nowAtom = atom({ plugin: 'kawkas-flock', key: 'now' } as const, 0)
 
@@ -43,9 +47,6 @@ const OWN_STEP = 'mcp__kawkas-flock__step'
 const KR_PROGRESS = 'mcp__kawkas-rules__progress'
 const SAVVY_STEP = 'mcp__savvy-progress__step'
 const SAVVY_PANE = 'savvy-agents'
-
-/** The line Svg inside the toggle Button (a card): a click anywhere on the flock toggles. Switched on after a desktop check. */
-const IS_CARD_TOGGLE = false
 
 const MAX_ALT = 39
 const STATUSES: readonly string[] = ['running', 'done', 'failed']
@@ -130,6 +131,12 @@ const clipAlt = (s: string): string => ([...s].length > MAX_ALT ? [...s].slice(0
 
 const GLYPH: Record<RunStatus, string> = { running: '●', done: '✓', failed: '✗' }
 
+type Words = PaneWords & { pane: string; empty: string; opened: string; closed: string }
+const WORDS: Record<Lang, Words> = {
+  pl: { pane: 'Stadko kawek', empty: 'Na razie żadna kawka nie pracuje.', opened: 'Stadko kawek otwarte.', closed: 'Stadko kawek zamknięte.', cost: 'Koszt', tokens: 'Tokeny', time: 'Czas', ctx: 'kontekst' },
+  en: { pane: "Kawka's flock", empty: 'No agents yet.', opened: "Kawka's flock opened.", closed: "Kawka's flock closed.", cost: 'Cost', tokens: 'Tokens', time: 'Time', ctx: 'context' },
+}
+
 // ---- tools
 
 const PROGRESS_SPEC = {
@@ -184,32 +191,24 @@ type Settings = { lang: Lang; hideOthers: boolean; ownTools: 'auto' | 'always' |
 
 // Module scope is fine here: register sets it again on every (re)load.
 let cfg: Settings = { lang: 'pl', hideOthers: true, ownTools: 'auto', stepReports: false }
+const words = (): Words => WORDS[cfg.lang]
 
-// Our registered tools: the full name the engine gave each, and how to take it off again. A reload drops both the
-// registrations and this map.
-const owned = new Map<'progress' | 'step', { tool: string; dispose: () => Promise<void> }>()
+// Our registered tools, by the full name the engine gave each. A reload drops both the registrations and this map.
+// Never disposed: taking a plugin's last tool away is told to the person as "MCP server kawkas-flock disconnected".
+const owned = new Map<'progress' | 'step', string>()
 let toolsBusy: Promise<void> = Promise.resolve()
 // The 1 s clock: a second session.start re-arms it instead of adding another.
 let ticker: { cancel: () => void } | null = null
 
 async function syncTools($: EngineInterface): Promise<void> {
+  if (cfg.ownTools === 'never') return
   const names = await toolNames($)
-  const want = {
-    progress: cfg.ownTools === 'always' || (cfg.ownTools === 'auto' && !names.has(KR_PROGRESS)),
-    step: cfg.ownTools === 'always' || (cfg.ownTools === 'auto' && !names.has(SAVVY_STEP)),
-  }
-  if (want.progress && !owned.has('progress')) owned.set('progress', await $.tool.register(PROGRESS_SPEC))
-  if (want.step && !owned.has('step')) owned.set('step', await $.tool.register(STEP_SPEC))
-  for (const name of ['progress', 'step'] as const) {
-    const got = owned.get(name)
-    if (!want[name] && got) {
-      owned.delete(name)
-      await got.dispose()
-    }
-  }
+  const isAlways = cfg.ownTools === 'always'
+  if (!owned.has('progress') && (isAlways || !names.has(KR_PROGRESS))) owned.set('progress', (await $.tool.register(PROGRESS_SPEC)).tool)
+  if (!owned.has('step') && (isAlways || !names.has(SAVVY_STEP))) owned.set('step', (await $.tool.register(STEP_SPEC)).tool)
 }
 
-// One at a time: session.start and prompt.submit may overlap.
+// One at a time: the deferred start, prompt.submit and a spawn may overlap.
 async function ensureTools($: EngineInterface): Promise<void> {
   toolsBusy = toolsBusy.then(() => syncTools($)).catch(() => undefined)
   return toolsBusy
@@ -220,16 +219,24 @@ async function currentPlan($: EngineInterface): Promise<PlanView | null> {
   return pickPlan(asPlan(own), fromKawkasRules(kr), fromSavvy(savvy))
 }
 
-// Writes `now` once a second: while the list is open and a bird is running, and for a moment after a bird finished,
+async function isPaneOpen($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.ui.panes()).some(p => p.id === PANE)
+  } catch {
+    return false
+  }
+}
+
+// Writes `now` once a second: while the pane is open and a bird is running, and for a moment after a bird finished,
 // so the once-only cuckoo ends in the drawing and a later redraw does not play it again.
 async function tick($: EngineInterface): Promise<void> {
-  const ui = asUi(await read($, uiAtom))
   const flock = asFlock(await read($, flockAtom))
-  const isLive = ui.isOpen && flock.runs.some(r => r.status === 'running')
+  const isRunning = flock.runs.some(r => r.status === 'running')
   const lastEnd = Math.max(0, ...flock.runs.map(r => fin(r.endedAt)))
-  if (!isLive && !lastEnd) return
+  if (!isRunning && !lastEnd) return
   const at = await $.clock.now()
-  if (!isLive && at - lastEnd > DONE_MS + 1000) return
+  const isTail = lastEnd > 0 && at - lastEnd <= DONE_MS + 1000
+  if (!isTail && !(isRunning && (await isPaneOpen($)))) return
   await update($, nowAtom, () => at)
 }
 
@@ -263,27 +270,58 @@ async function closeStale($: EngineInterface): Promise<void> {
   )
 }
 
-type Band = { view: FlockView; ui: Ui; at: number }
+type Shown = { view: FlockView; at: number }
 
-// What the band draws now, or null when it draws nothing (no plan and no run, or the close button hid it).
-// Reads only, so a render hook may call it: the reads subscribe the drawing.
-async function bandOf($: EngineInterface): Promise<Band | null> {
-  const [rawFlock, rawPlan, rawUi, tickAt, kr, flow, savvyAgents] = await Promise.all([
+// What the pane shows now, or null when there is nothing (no plan and no run). Reads only, so a render hook may
+// call it: the reads subscribe the drawing.
+async function shownOf($: EngineInterface): Promise<Shown | null> {
+  const [rawFlock, rawPlan, tickAt, kr, flow, savvyAgents] = await Promise.all([
     read($, flockAtom),
     read($, planAtom),
-    read($, uiAtom),
     read($, nowAtom),
     readKawkasRulesPlan($),
     readSavvyFlow($),
     readSavvyAgents($),
   ])
   const flock = withForeignSteps(asFlock(rawFlock), savvyAgents)
-  const ui = asUi(rawUi)
   const plan = pickPlan(asPlan(rawPlan), fromKawkasRules(kr), fromSavvy(flow))
   // No clock here: the ticking `now`, or the latest moment the flock itself knows.
   const at = Math.max(fin(tickAt), ...flock.runs.map(r => Math.max(fin(r.startedAt), fin(r.endedAt))))
-  const view = viewOf(flock, plan, ui, at, cfg.lang)
-  return view && ui.dismissed !== view.sig ? { view, ui, at } : null
+  // The pane is the expanded list, always.
+  const view = viewOf(flock, plan, { isOpen: true, dismissed: '' }, at, cfg.lang)
+  return view ? { view, at } : null
+}
+
+async function openPane($: EngineInterface): Promise<void> {
+  const at = await $.clock.now()
+  await update($, nowAtom, () => at)
+  await $.ui.open({ id: PANE, title: words().pane })
+}
+
+// Opens the pane, or closes it when it is up; true when it ends up open.
+async function togglePane($: EngineInterface): Promise<boolean> {
+  if (await isPaneOpen($)) {
+    await $.ui.close({ id: PANE })
+    return false
+  }
+  await openPane($)
+  return true
+}
+
+// Opens the pane by itself once per batch: the first spawn of a batch opens it, later ones leave the person's choice.
+async function autoOpen($: EngineInterface): Promise<void> {
+  const key = String(asFlock(await read($, flockAtom)).epoch)
+  if (asUi(await read($, uiAtom)).dismissed === key) return
+  await update($, uiAtom, prev => ({ ...asUi(prev), dismissed: key }))
+  const at = await $.clock.now()
+  await update($, nowAtom, () => at)
+  void $.ui.open({ id: PANE, title: words().pane })
+}
+
+/** A planned row's title with its number in the plan, as in the mockup ('4. Sprawdzam fakty'). */
+const numbered = (row: RowView): RowView => {
+  const n = /^plan:(\d+)$/.exec(row.key)
+  return row.state === 'planned' && n ? { ...row, title: `${Number(n[1]) + 1}. ${row.title}` } : row
 }
 
 export const register: Register = (on, options) => {
@@ -297,7 +335,14 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await ensureTools($)
+    await $.command.register({
+      name: 'kawki',
+      description: "Show or hide Kawka's flock: the subagents and planned tasks, with cost, tokens and time (`/kawki open` brings it forward)",
+    })
+    // kawkas-rules and savvy-progress register their tools after their own `next(e)`, so after this hook: decide
+    // once they had the chance, and never register a tool of ours that one of theirs already provides.
+    if (cfg.ownTools === 'always') await ensureTools($)
+    else $.clock.after(500, () => void ensureTools($))
     ticker?.cancel()
     ticker = $.clock.every(1000, () => void tick($).catch(() => undefined))
     await closeStale($).catch(() => undefined)
@@ -308,6 +353,16 @@ export const register: Register = (on, options) => {
     await ensureTools($)
     return next(e)
   }).catch(($, e, next) => next(e))
+
+  on('command.run', { command: 'kawki' }, async ($, e) => {
+    // `/kawki open` opens the pane, or brings it forward from behind another tab, without toggling it.
+    if ((e.args ?? '').trim() === 'open') {
+      await openPane($)
+      return { text: words().opened }
+    }
+    const isOpen = await togglePane($)
+    return { text: isOpen ? words().opened : words().closed }
+  })
 
   // ---- tools
 
@@ -340,7 +395,7 @@ export const register: Register = (on, options) => {
     let prompt = e.prompt
     if (stepReports && !e.subagentType.startsWith('savvy-') && !prompt.includes(SAVVY_STEP) && !prompt.includes(OWN_STEP)) {
       const names = await toolNames($)
-      const tool = names.has(SAVVY_STEP) ? SAVVY_STEP : (owned.get('step')?.tool ?? '')
+      const tool = names.has(SAVVY_STEP) ? SAVVY_STEP : (owned.get('step') ?? '')
       if (tool) prompt += stepBrief(tool)
     }
     const started = await next(prompt === e.prompt ? e : { ...e, prompt })
@@ -369,6 +424,7 @@ export const register: Register = (on, options) => {
         ),
       { lasts: 'transcript' },
     )
+    await autoOpen($).catch(() => undefined)
     return started
   }).catch(($, e, next) => next(e))
 
@@ -395,148 +451,104 @@ export const register: Register = (on, options) => {
           await update($, flockAtom, prev => completed(asFlock(prev), agentId, e.reason === 'answer', at, e.usage), { lasts: 'transcript' })
         }
       } catch {
-        // The band misses one completion; the turn goes on.
+        // The pane misses one completion; the turn goes on.
       }
     }
     return next(e)
   })
 
-  // ---- the band
+  // ---- the side pane: layout A of the mockups, the expanded list always
 
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-    const band = await bandOf($)
-    if (!band) return next(e)
-    const { view, at } = band
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const w = words()
     const r = $.ui.resolve(e)
-    const { Box, Button } = r
-
-    const sig = view.sig
-    const toggle = () => update($, uiAtom, prev => ({ ...asUi(prev), isOpen: !asUi(prev).isOpen }))
-    const dismiss = () => update($, uiAtom, prev => ({ ...asUi(prev), dismissed: sig }))
-    const isOpen = view.line.isOpen
-    const dismissButton = <Button key="flock-dismiss" label="✕" plain role="dismiss" onPress={dismiss} />
-
-    // Rows the band may take: the line, the header and the list.
-    const maxRows = Math.max(1, Math.round(fin(e.props.maxRows, 20)))
+    const { Box, Text } = r
+    const shown = await shownOf($)
+    if (!shown) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>{w.empty}</Text>
+        </Box>
+      )
+    }
+    const { view, at } = shown
+    const rows = view.rows.map(numbered)
 
     // The terminal's element table is completed with an `Svg` that draws nothing: test the surface too.
     if (e.surface !== 'terminal' && 'Svg' in r) {
       const { Svg } = r
-      const W = Math.max(180, Math.min(1600, fin(e.props.bodyColumns, 100) * 8 - 64))
-      const room = Math.max(0, maxRows - 2)
-      const rows = isOpen ? view.rows.slice(0, room) : []
-      const header = { ...view.header, hiddenRows: view.header.hiddenRows + (isOpen ? view.rows.length - rows.length : 0) }
-      const list = isOpen && rows.length > 0 ? (
-        <Box flexDirection="column">
-          <Svg key="flock-header" source={headerSvg(header, W)} alt={clipAlt(header.title)} width={W} height={HEAD_H} />
-          {rows.map(row => (
-            <Svg
-              key={`flock-row-${row.key}`}
-              source={rowSvg(row, W, at)}
-              alt={clipAlt(`${row.costumeName}: ${row.title}`)}
-              width={W}
-              height={ROW_H}
-            />
-          ))}
-        </Box>
-      ) : null
-      const line = IS_CARD_TOGGLE ? (
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          <Button key="flock-toggle" plain label={view.line.summary} onPress={toggle}>
-            <Svg source={lineSvg(view.line, W, at, { chevron: true })} alt={clipAlt(view.line.summary)} width={W} height={LINE_H} />
-          </Button>
-          {dismissButton}
-        </Box>
-      ) : (
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          <Svg source={lineSvg(view.line, W, at)} alt={clipAlt(view.line.summary)} width={W} height={LINE_H} />
-          <Button key="flock-toggle" plain label={isOpen ? '▴' : '▾'} onPress={toggle} />
-          {dismissButton}
-        </Box>
-      )
+      const W = Math.max(240, Math.min(900, fin(e.props.bodyColumns, 60) * 8 - 8))
+      const hd = view.header
       return (
-        <Box flexDirection="column">
-          {list}
-          {line}
+        <Box flexDirection="column" gap={1}>
+          <Svg
+            key="flock-header"
+            source={paneHeaderSvg(hd, W, w)}
+            alt={clipAlt(`${hd.title}: ${hd.cost}, ${hd.time}`)}
+            width={W}
+            height={PANE_HEAD_H}
+          />
+          <Box flexDirection="column">
+            {rows.map(row => (
+              <Svg
+                key={`flock-row-${row.key}`}
+                source={paneRowSvg(row, W, at, w)}
+                alt={clipAlt(`${row.costumeName}: ${row.title}`)}
+                width={W}
+                height={row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H}
+              />
+            ))}
+          </Box>
         </Box>
       )
     }
 
-    return terminal(r, view, Math.max(0, maxRows - 1), fin(e.props.bodyColumns, 80), toggle, dismissButton)
-  })
-
-  // The terminal: one line, and when open one line per row above it.
-  const terminal = (
-    r: ReturnType<EngineInterface['ui']['resolve']>,
-    view: FlockView,
-    room: number,
-    cols: number,
-    toggle: () => unknown,
-    dismissButton: unknown,
-  ) => {
-    const { Box, Text, Button } = r
-    const { line } = view
-    const rows = line.isOpen ? view.rows.slice(0, room) : []
-    const more = line.planned + line.hiddenBirds
-    const barW = Math.max(6, Math.min(30, cols - 20 - line.birds.length * 2))
-    const pct = line.isFinished ? 1 : line.percent / 100
+    const cols = Math.max(20, fin(e.props.bodyColumns, 60))
+    const barW = Math.max(6, Math.min(30, cols - 34))
+    const hd = view.header
     return (
       <Box flexDirection="column">
+        <Text bold wrap="truncate-end">
+          {hd.title}
+        </Text>
+        <Text dimColor wrap="truncate-end">
+          {[hd.hiddenRows > 0 ? `+${hd.hiddenRows}` : '', hd.cost, hd.tokens, hd.time].filter(Boolean).join(' · ')}
+        </Text>
         {rows.map(row => {
           const color = row.costume ? COSTUME_COLOR[row.costume] : undefined
           const glyph = row.state === 'planned' ? '◷' : GLYPH[row.state]
-          const stats = [row.steps, row.time, row.cost].filter(Boolean).join(' · ')
+          const meta = [row.costumeName, row.meta].filter(Boolean).join(' · ')
+          const step = [row.steps, row.note].filter(Boolean).join(' · ')
+          const stats = row.state === 'planned' ? row.statusWord : [`${w.ctx} ${row.ctxPct}%`, row.tokens, row.cost, row.time].filter(Boolean).join(' · ')
           return (
-            <Box key={`flock-row-${row.key}`}>
+            <Box key={`flock-row-${row.key}`} flexDirection="column" marginTop={1}>
               <Text wrap="truncate-end">
                 <Text color={color} dimColor={!color}>
-                  {glyph} {row.costumeName}
+                  {glyph}
                 </Text>
-                {` ${row.title}  `}
+                <Text bold={row.state !== 'planned'} dimColor={row.state === 'planned'}>{` ${row.title}`}</Text>
+              </Text>
+              <Text wrap="truncate-end">
                 <Text color={color} dimColor={!color}>
-                  {barText(row.pct, 10)}
+                  {`  ${meta}`}
                 </Text>
-                <Text dimColor>{stats ? ` ${stats}` : ` ${row.statusWord}`}</Text>
+                <Text dimColor>{step ? ` · ${step}` : ''}</Text>
+              </Text>
+              <Text wrap="truncate-end">
+                <Text color={color} dimColor={!color}>{`  ${barText(row.pct, barW)}`}</Text>
+                <Text dimColor>{` ${stats}`}</Text>
               </Text>
             </Box>
           )
         })}
-        <Box flexDirection="row" gap={1}>
-          <Text wrap="truncate-end">
-            <Text>◆ </Text>
-            {line.birds.map((b, i) => (
-              <Text key={`b${i}`} color={b.costume ? COSTUME_COLOR[b.costume] : undefined}>
-                {b.state === 'planned' ? '◷' : GLYPH[b.state]}
-              </Text>
-            ))}
-            {more > 0 ? <Text dimColor>{` +${more}`}</Text> : null}
-            <Text>{` ${barText(pct, barW)} `}</Text>
-            <Text bold>{`${line.percent}%`}</Text>
-          </Text>
-          <Button key="flock-toggle" plain label={line.isOpen ? '▴' : '▾'} onPress={toggle} />
-          {dismissButton as never}
-        </Box>
       </Box>
     )
-  }
+  })
 
-  // ---- the other bands: ours replaces them while it draws
-
-  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
-    if (!hideOthers) return next(e)
-    const rows = e.props.rows
-    const ours = rows.filter(row => row.plugin === PLUGIN)
-    // Ours stands in for theirs only while it draws something.
-    if (!ours.length || !(await bandOf($))) return next(e)
-    const rest = rows.filter(row => row.plugin !== PLUGIN && row.plugin !== 'kawkas-rules' && row.plugin !== 'savvy-progress')
-    return next({ ...e, props: { ...e.props, rows: [...rest, ...ours] } })
-  }).catch(($, e, next) => next(e))
-
-  // savvy-progress opens its agents pane by itself (`void $.ui.open`): the flock shows the same, so it stays shut.
+  // savvy-progress opens its agents pane by itself (`void $.ui.open`): while the flock pane has something to show it
+  // shows the same, so that one stays shut. An idle flock leaves it alone, so /agents-info still opens it.
   on('ui.open', { id: SAVVY_PANE }, async ($, e, next) => {
-    // An idle flock leaves the pane alone, so /agents-info still opens it.
-    if (!hideOthers || !(await bandOf($))) return next(e)
-    return { value: { isPlaced: false as const, reason: 'kawkas-flock: the agents are shown in the band above the prompt' } }
+    if (!hideOthers || !(await shownOf($))) return next(e)
+    return { value: { isPlaced: false as const, reason: 'kawkas-flock: the agents are shown in the flock pane' } }
   }).catch(($, e, next) => next(e))
 }

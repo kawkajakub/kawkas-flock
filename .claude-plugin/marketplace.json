@@ -10,8 +10,8 @@
     {
       "name": "kawkas-flock",
       "source": "./",
-      "description": "Kawka's Flock (Stadko kawek) for Claude Code: one line above the prompt with a flock of pixel-art jackdaws in costumes, one per subagent, that opens into a list with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress.",
-      "version": "0.1.0",
+      "description": "Kawka's Flock (Stadko kawek) for Claude Code: a side pane with a flock of pixel-art jackdaws in costumes, one per subagent, with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress. It opens by itself when agents start; /kawki shows or hides it.",
+      "version": "0.2.0",
       "category": "mod"
     }
   ]

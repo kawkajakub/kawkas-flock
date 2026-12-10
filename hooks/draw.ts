@@ -123,11 +123,11 @@ const phase = (at: number, ms: number, off = 0): number => mod(Math.round(mod(at
 
 const FONT = 'text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}'
 const LIGHT: Readonly<Record<string, string>> = {
-  t: 'fill:#1f1f1f', s: 'fill:#6b6a66', m: 'fill:#9a9a96', ln: 'stroke:#E6E3DA', card: 'fill:#FFFFFF;stroke:#E6E3DA',
+  t: 'fill:#1f1f1f', s: 'fill:#6b6a66', m: 'fill:#9a9a96', ln: 'stroke:#E6E3DA', card: 'fill:#FFFFFF;stroke:#E6E3DA', tile: 'fill:#F0EEE6',
   dash: 'stroke:#9a9a96;fill:none', trk: 'fill:url(#trkL)',
 }
 const DARK: Readonly<Record<string, string>> = {
-  t: 'fill:#ECECEC', s: 'fill:#A3A29D', m: 'fill:#77756F', ln: 'stroke:#34332F', card: 'fill:#262624;stroke:#34332F',
+  t: 'fill:#ECECEC', s: 'fill:#A3A29D', m: 'fill:#77756F', ln: 'stroke:#34332F', card: 'fill:#262624;stroke:#34332F', tile: 'fill:#2A2926',
   dash: 'stroke:#77756F;fill:none', trk: 'fill:url(#trkD)',
 }
 const theme = (classes: readonly string[]): string =>
@@ -439,4 +439,91 @@ export function headerSvg(header: HeaderView, width: number): string {
   const b = `<text class="t" x="12" y="18" font-size="12.5" font-weight="600">${esc(title)}</text>` +
     (right ? `<text class="s" x="${W - 12}" y="18" font-size="11" text-anchor="end">${esc(right)}</text>` : '')
   return svg(W, HEAD_H, ctx(0, false), ['t', 's'], b)
+}
+
+// ---- the side pane (layout A of the mockups: one roomy row per agent) ----
+
+export const PANE_HEAD_H = 74
+export const PANE_ROW_H = 84
+export const PANE_PLAN_H = 52
+
+/** The pane's labels, in the UI language: the three header tiles and the context word of a row. */
+export type PaneWords = { cost: string; tokens: string; time: string; ctx: string }
+
+const words = (v: unknown): PaneWords => {
+  const o = obj(v)
+  return { cost: str(o.cost), tokens: str(o.tokens), time: str(o.time), ctx: str(o.ctx) }
+}
+
+/** The plan title and three tiles: cost, tokens, time (mockup `layoutA`'s head). */
+export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWords): string {
+  const H = obj(header)
+  const L = words(labels)
+  const W = dim(width, 200)
+  const hidden = Math.max(0, Math.round(fin(H.hiddenRows, 0)))
+  const more = hidden > 0 ? `+${hidden}` : ''
+  const title = fitText(str(H.title), 14, W - (more ? textWidth(more, 11) + 12 : 0))
+  let b = `<text class="t" x="0" y="15" font-size="14" font-weight="600">${esc(title)}</text>`
+  if (more) b += `<text class="s" x="${W}" y="15" font-size="11" text-anchor="end">${esc(more)}</text>`
+  const gap = 6
+  const tw = (W - 2 * gap) / 3
+  const tiles: [string, string][] = [[L.cost, str(H.cost)], [L.tokens, str(H.tokens).split(' ')[0] ?? ''], [L.time, str(H.time)]]
+  tiles.forEach(([k, v], i) => {
+    const x = Math.round(i * (tw + gap))
+    b += `<rect class="tile" x="${x}" y="26" width="${Math.round(tw)}" height="40" rx="8"/>` +
+      `<text class="s" x="${x + 9}" y="42" font-size="11">${esc(fitText(k, 11, tw - 14))}</text>` +
+      `<text class="t" x="${x + 9}" y="59" font-size="15" font-weight="600">${esc(fitText(v, 15, tw - 14))}</text>`
+  })
+  return svg(W, PANE_HEAD_H, ctx(0, false), ['t', 's', 'tile'], b)
+}
+
+/** One agent of the pane, or a planned task (mockup `layoutA`'s rows); PANE_ROW_H or PANE_PLAN_H tall. */
+export function paneRowSvg(row: RowView, width: number, at: number, labels: PaneWords): string {
+  const R = obj(row)
+  const L = words(labels)
+  const W = dim(width, 200)
+  const t = fin(at, 0)
+  const state = birdState(R.state)
+  const tx = 44
+  const textW = W - tx - 18
+
+  if (state === 'planned') {
+    const cx = ctx(t, false)
+    const meta = [str(R.costumeName), str(R.meta)].filter(Boolean).join('  ·  ')
+    let b = jackdaw(cx, 0, 8, null, 'plan', true)
+    b += `<text class="s" x="${tx}" y="21" font-size="13" font-weight="600">${esc(fitText(str(R.title), 13, textW))}</text>`
+    if (meta) b += `<text class="m" x="${tx}" y="37" font-size="11">${esc(fitText(meta, 11, textW))}</text>`
+    b += statusMark(cx, W - 8, 16, 'planned', SLEEP)
+    return svg(W, PANE_PLAN_H, cx, ['t', 's', 'm', 'dash'], b)
+  }
+
+  const c = costumeOf(R.costume)
+  const key = c ? (R.costume as CostumeKey) : null
+  const pose = poseOf(state, R.endedAt, t)
+  const cx = ctx(t, isLive(pose))
+  const color = c ? c.color : SLEEP
+
+  let b = jackdaw(cx, 0, 10, c, pose, true, R.endedAt)
+  b += `<text class="t" x="${tx}" y="18" font-size="13" font-weight="600">${esc(fitText(str(R.title), 13, textW))}</text>`
+
+  const name = fitText(str(R.costumeName), 11, textW * 0.5)
+  let left = textW - textWidth(name, 11) * 1.05
+  const metaS = str(R.meta) ? fitText('  ·  ' + str(R.meta), 11, left) : ''
+  left -= textWidth(metaS, 11)
+  const failS = state === 'failed' && str(R.statusWord) ? fitText('  ·  ' + str(R.statusWord), 11, left) : ''
+  b += `<text x="${tx}" y="34" font-size="11"><tspan fill="${color}" font-weight="600">${esc(name)}</tspan>` +
+    (metaS ? `<tspan class="s">${esc(metaS)}</tspan>` : '') + (failS ? `<tspan fill="${RED}">${esc(failS)}</tspan>` : '') + '</text>'
+
+  const ctxPct = Math.round(clamp(fin(R.ctxPct, 0), 0, 100))
+  const right = [`${L.ctx || 'ctx'} ${ctxPct}% · ${str(R.tokens)}`, str(R.cost), str(R.time)].filter(Boolean).join('    ')
+  const rightS = fitText(right, 11, (W - tx) * 0.6)
+  const step = [str(R.steps), str(R.note)].filter(Boolean).join(' · ')
+  const stepS = fitText(step, 11, W - tx - textWidth(rightS, 11) - 12)
+  if (stepS) b += `<text class="t" x="${tx}" y="50" font-size="11">${esc(stepS)}</text>`
+  if (rightS) b += `<text class="s" x="${W}" y="50" font-size="11" text-anchor="end">${esc(rightS)}</text>`
+
+  b += `<g transform="translate(${tx},62)">${bar(cx, key, W - tx, pctOf(R.pct), state)}</g>`
+  b += statusMark(cx, W - 8, 14, state, color)
+  b += `<line class="ln" x1="0" y1="${PANE_ROW_H - 0.5}" x2="${W}" y2="${PANE_ROW_H - 0.5}"/>`
+  return svg(W, PANE_ROW_H, cx, ['t', 's', 'm', 'ln', 'dash', 'trk'], b)
 }

@@ -5,21 +5,23 @@
 Part of Kawka's plugins: https://github.com/kawkajakub/kawkas-rules
 
 A Claude Code plugin (Polish name: *Stadko kawek*) that shows your subagents as a flock of pixel-art jackdaws in
-costumes, one jackdaw per agent, in a band above the prompt. Labels are in Polish by default; English is a setting.
+costumes, one jackdaw per agent, in a side pane, like the savvy-progress agents pane. Labels are in Polish by default;
+English is a setting.
 
 ## What you see
 
-**Collapsed: one line above the prompt.** The flock of jackdaws, "+N" for tasks that are planned but not started yet,
-one total bar stitched together from each agent's costume pattern, and the percent done.
+**The pane "Stadko kawek"** (English: "Kawka's flock") at the side of the conversation. It opens by itself when an
+agent starts (once per batch of agents; if you close it, it stays closed until the next batch). The command `/kawki`
+shows or hides it, and `/kawki open` brings it forward.
 
-**Expanded: a list above that line**, one compact row per agent:
+At the top: the plan's title and three tiles, the estimated cost, the tokens and the time. Below, one row per agent:
 - the jackdaw in its costume and the agent's task,
 - the costume name, the model and the effort,
 - steps done out of planned, and the agent's own bar in its costume pattern,
 - context used, tokens, estimated cost and time,
 - the status,
 
-and the totals for the whole plan.
+and the tasks of the plan not started yet, dimmed at the bottom. Above the prompt the flock draws nothing.
 
 Each jackdaw shows one of four states:
 
@@ -61,7 +63,8 @@ Credit: the agent tracking and the price table are adapted from savvy-progress b
 
 - **Kawka's Rules** and **savvy-progress**: the flock shows the plan reported to Kawka's Rules
   (`mcp__kawkas-rules__progress`) and to savvy-progress (its `progress` and `step` tools). Since it shows the same
-  thing, it hides the rows of those two bands and keeps the savvy-progress agents panel closed (setting `hideOthers`).
+  thing, it keeps the savvy-progress agents pane closed while the flock pane has something to show (setting
+  `hideOthers`). The bands of Kawka's Rules and savvy-progress above the prompt stay as they are.
 - **Without them**, the flock adds its own tools, `mcp__kawkas-flock__progress` and `mcp__kawkas-flock__step`
   (setting `ownTools`).
 
@@ -69,8 +72,8 @@ Credit: the agent tracking and the price table are adapted from savvy-progress b
 
 | Setting | Values (default first) | What it does |
 |---|---|---|
-| `language` | `pl`, `en` | Labels of the band: Polish or English. |
-| `hideOthers` | `yes`, `no` | `yes`: hide the rows of kawkas-rules and savvy-progress and keep the savvy-progress agents panel closed, since the flock shows the same; `no`: leave them. |
+| `language` | `pl`, `en` | Labels of the pane: Polish or English. |
+| `hideOthers` | `yes`, `no` | `yes`: keep the savvy-progress agents pane closed while the flock pane has agents or a plan to show, since it shows the same; `no`: leave it. The bands above the prompt are never hidden. |
 | `ownTools` | `auto`, `always`, `never` | `auto`: add the flock's own progress and step tools only where kawkas-rules (progress) or savvy-progress (step) does not already provide one; `always`; `never`. |
 | `stepReports` | `off`, `all` | `off`: only agents that report their steps on their own fill their bar (as before, for example the /savvy-flow workers); `all`: every subagent is asked, in one line of its brief, to report its steps. |
 
@@ -99,6 +102,10 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.2.0 — the flock moved from the band above the prompt to a side pane (layout A of the mockups), which opens by
+  itself when agents start; new command `/kawki`. The Kawka's Rules and savvy-progress bands are no longer hidden.
+  With `ownTools: auto` the own tools are decided after the other plugins started, so none is registered and then
+  taken away (seen as "MCP server kawkas-flock disconnected").
 - 0.1.0 — first version.
 
 ## License

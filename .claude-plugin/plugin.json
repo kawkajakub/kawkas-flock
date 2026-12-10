@@ -1,7 +1,7 @@
 {
   "name": "kawkas-flock",
-  "version": "0.1.0",
-  "description": "Kawka's Flock (Stadko kawek) for Claude Code: one line above the prompt with a flock of pixel-art jackdaws in costumes, one per subagent, that opens into a list with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress.",
+  "version": "0.2.0",
+  "description": "Kawka's Flock (Stadko kawek) for Claude Code: a side pane with a flock of pixel-art jackdaws in costumes, one per subagent, with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress. It opens by itself when agents start; /kawki shows or hides it.",
   "author": {
     "name": "Kawka"
   },
@@ -10,7 +10,7 @@
     "language": {
       "type": "string",
       "title": "Language",
-      "description": "Labels of the band: pl (Polish) or en (English)",
+      "description": "Labels of the pane: pl (Polish) or en (English)",
       "default": "pl",
       "options": [
         "pl",
@@ -19,8 +19,8 @@
     },
     "hideOthers": {
       "type": "string",
-      "title": "Replace the other progress bands",
-      "description": "yes: hide the rows of kawkas-rules and savvy-progress and keep the savvy-progress agents panel closed, since the flock shows the same; no: leave them",
+      "title": "Replace the savvy-progress agents pane",
+      "description": "yes: keep the savvy-progress agents pane closed while the flock pane has agents or a plan to show, since it shows the same; no: leave it. The bands above the prompt are never hidden.",
       "default": "yes",
       "options": [
         "yes",
