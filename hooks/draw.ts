@@ -135,17 +135,22 @@ const FONT = 'text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Robot
 const LIGHT: Readonly<Record<string, string>> = {
   t: 'fill:#1f1f1f', s: 'fill:#6b6a66', m: 'fill:#9a9a96', ln: 'stroke:#E6E3DA', card: 'fill:#FFFFFF;stroke:#E6E3DA', tile: 'fill:#F0EEE6',
   dash: 'stroke:#9a9a96;fill:none', trk: 'fill:url(#trkL)',
+  // the sleeping (planned) jackdaw: a soft grey bird on a pale tile, closed eye, muted beak
+  zbk: 'fill:#9E9C95', zbg: 'fill:#CBC9C1', zby: 'fill:#E2B07F', zbz: 'fill:#A3A19A', zbt: 'fill:#F1EFE8;stroke:#C3C1B9',
 }
 const DARK: Readonly<Record<string, string>> = {
   t: 'fill:#ECECEC', s: 'fill:#A3A29D', m: 'fill:#77756F', ln: 'stroke:#34332F', card: 'fill:#262624;stroke:#34332F', tile: 'fill:#2A2926',
   dash: 'stroke:#77756F;fill:none', trk: 'fill:url(#trkD)',
+  zbk: 'fill:#C4C1B8', zbg: 'fill:#8F8D86', zby: 'fill:#C99566', zbz: 'fill:#A9A7A0', zbt: 'fill:#302F2C;stroke:#6A6862',
 }
+/** The sleeping jackdaw's colours, added to a drawing's style when one is in it. */
+const SLEEPER = ['zbk', 'zbg', 'zby', 'zbz', 'zbt'] as const
 const theme = (classes: readonly string[]): string =>
   classes.map(c => `.${c}{${LIGHT[c]}}`).join('') +
   `@media (prefers-color-scheme: dark){${classes.map(c => `.${c}{${DARK[c]}}`).join('')}}`
 
 const style = (cx: Ctx, classes: readonly string[]): string => {
-  let out = FONT + theme(classes)
+  let out = FONT + theme(cx.used.has('sleeper') ? [...classes, ...SLEEPER] : classes)
   const kfs = new Set<string>()
   if (cx.used.has('gray')) out += '.gray{filter:grayscale(1);opacity:.55}'
   if (cx.used.has('walk') || cx.used.has('float') || cx.used.has('tw') || cx.used.has('end'))
@@ -246,15 +251,22 @@ const bird = (cx: Ctx, c: Costume | null, pose: Pose): string => {
   if (pose === 'run') { const m = c?.float ? 'float' : 'walk'; cls += ` run ${m}`; cx.used.add(m) }
   else if (pose === 'end') { cls += ' end'; cx.used.add('end') }
   else if (pose === 'fail' && cx.live) { cls += ' tw'; cx.used.add('tw') }
-  const op = pose === 'plan' ? ' opacity=".5"' : ''
-  return `<g class="${cls}"${op}><g class="bd">${inkSvg(bd)}${props}<g class="bu">${inkSvg(ink('bu'))}</g><g class="bl">${inkSvg(ink('bl'))}</g></g><g class="la">${inkSvg(ink('la'))}</g><g class="lb">${inkSvg(ink('lb'))}</g></g>`
+  const out = `<g class="${cls}"><g class="bd">${inkSvg(bd)}${props}<g class="bu">${inkSvg(ink('bu'))}</g><g class="bl">${inkSvg(ink('bl'))}</g></g><g class="la">${inkSvg(ink('la'))}</g><g class="lb">${inkSvg(ink('lb'))}</g></g>`
+  return pose === 'plan' ? sleeper(cx, out) : out
+}
+
+/** The planned (asleep) bird recoloured by the theme: soft grey body and nape, muted beak, so it reads on both. */
+const SLEEP_FILL: Readonly<Record<string, string>> = { [BP.k as string]: 'zbk', [BP.g as string]: 'zbg', [BP.y as string]: 'zby', '#8A8A86': 'zbz' }
+const sleeper = (cx: Ctx, s: string): string => {
+  cx.used.add('sleeper')
+  return s.replace(/<path fill="(#[0-9A-Fa-f]{6})"/g, (m, f: string) => (SLEEP_FILL[f] ? `<path class="${SLEEP_FILL[f]}" fill="${f}"` : m))
 }
 
 /** A 32 px jackdaw at (x, y), on its tile unless `tile` is false. */
 const jackdaw = (cx: Ctx, x: number, y: number, c: Costume | null, pose: Pose, tile: boolean, endedAt?: unknown): string => {
   let t = ''
   if (tile) t = pose === 'plan'
-    ? '<rect x=".5" y=".5" width="31" height="31" class="dash" stroke-dasharray="2 2"/>'
+    ? '<rect x=".5" y=".5" width="31" height="31" class="zbt" stroke-dasharray="2 2"/>'
     : `<rect width="32" height="32" fill="${pose === 'fail' ? FAILTILE : YEL}"/>`
   let inner = bird(cx, pose === 'plan' ? null : c, pose)
   let fx = ''
@@ -267,7 +279,7 @@ const jackdaw = (cx: Ctx, x: number, y: number, c: Costume | null, pose: Pose, t
   if (pose === 'end') fx = `<g class="cf">${runs(['...y', 'r...', '..b.', '.g..'], { y: '#F2C230', r: '#E5484D', b: '#3E8FE0', g: '#3EB86F' }, 11, 0, 1)}</g>`
   if (pose === 'plan') {
     if (cx.live) cx.used.add('zz')
-    fx = `<g${cx.live ? ' class="zz"' : ''}>${runs(['zzz', '.z.', 'zzz'], { z: '#8A8A86' }, 12, 1, 1)}</g>`
+    fx = `<g${cx.live ? ' class="zz"' : ''}>${sleeper(cx, runs(['zzz', '.z.', 'zzz'], { z: '#8A8A86' }, 12, 1, 1))}</g>`
   }
   const d = pose === 'end' ? ` style="--d:-${Math.round((cx.at - fin(endedAt, cx.at)) / 100) * 100}ms"` : ''
   return `<g transform="translate(${x},${y})"${d}>${t}<g transform="scale(2)" shape-rendering="crispEdges">${inner}${fx}</g></g>`

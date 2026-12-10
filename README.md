@@ -112,6 +112,10 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.3.1 — the sleeping jackdaw of a planned task is easier to see in both themes: a soft grey bird on a pale tile in
+  the light theme and a light grey one on a dark tile in the dark theme, instead of a half-transparent black bird
+  (which nearly vanished in the dark theme). It still sleeps: closed eye, zzz, no costume. The tests no longer use
+  an element query the strict validation refuses.
 - 0.3.0 — the pane gets the dotted grid behind its rows and folds like the savvy-progress agents pane: Zwiń / Rozwiń
   (Collapse / Expand) turns it into one line of jackdaws with the total bar, and the finished agents fold under
   "▾ Zakończone · N" (Finished). The bars in the pane are half as thick (5 px instead of 10), with their costume

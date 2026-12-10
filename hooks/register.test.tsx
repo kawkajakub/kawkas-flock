@@ -105,6 +105,12 @@ const kawki = ($: Engine, args = '') => $.command.run({ command: 'kawki', args }
 const flockOf = (): Flock => (written.get('flock')?.value as Flock | undefined) ?? { runs: [], deck: [], epoch: 0, planSig: '' }
 const nowOf = () => (written.get('now')?.value as number | undefined) ?? 0
 
+/** The label of the Button with this key, or undefined when there is none. */
+const labelOf = async (ui: Awaited<ReturnType<typeof mountPane>>, key: string) => {
+  const el = await ui.find({ type: 'Button', key })
+  return el ? String(el.props.label) : undefined
+}
+
 const svgText = async (ui: Awaited<ReturnType<typeof mountPane>>) =>
   (await ui.findAll({ type: 'Svg' })).map(el => `${String(el.props.alt)}\n${String(el.props.source)}`).join('\n')
 
@@ -232,11 +238,11 @@ for (const surface of SURFACES) {
         ? (await ui.findAll({ type: 'Svg' })).filter(el => String(el.props.key ?? '').startsWith('flock-row-') || /Szukam|Piszę/.test(String(el.props.alt))).length
         : (await ui.findAll({ type: 'Text', text: /Szukam źródeł|Piszę scenariusz/ })).length
     expect(await rowsShown()).toBeGreaterThanOrEqual(2)
-    expect(await ui.find({ type: 'Button', label: 'Zwiń' })).toBeDefined()
+    expect(await labelOf(ui, 'flock-compact')).toBe('Zwiń')
 
     await ui.press({ key: 'flock-compact' })
     expect(written.get('panel')?.value).toMatchObject({ isCompact: true })
-    expect(await ui.find({ type: 'Button', label: 'Rozwiń' })).toBeDefined()
+    expect(await labelOf(ui, 'flock-compact')).toBe('Rozwiń')
     expect(await rowsShown()).toBe(0)
     if (isDesktop) {
       const svgs = await ui.findAll({ type: 'Svg' })
@@ -249,7 +255,7 @@ for (const surface of SURFACES) {
 
     await ui.press({ key: 'flock-compact' })
     expect(written.get('panel')?.value).toMatchObject({ isCompact: false })
-    expect(await ui.find({ type: 'Button', label: 'Zwiń' })).toBeDefined()
+    expect(await labelOf(ui, 'flock-compact')).toBe('Zwiń')
     expect(await rowsShown()).toBeGreaterThanOrEqual(2)
     await ui.unmount()
   })
@@ -268,20 +274,20 @@ for (const surface of SURFACES) {
         ? (await ui.findAll({ type: 'Svg' })).some(el => re.test(String(el.props.alt)))
         : (await ui.find({ type: 'Text', text: re })) !== undefined
 
-    expect(await ui.find({ type: 'Button', label: '▾ Zakończone · 2' })).toBeDefined()
+    expect(await labelOf(ui, 'flock-done')).toBe('▾ Zakończone · 2')
     expect(await has(/Szukam źródeł/)).toBe(true)
     expect(await has(/Piszę scenariusz/)).toBe(true)
 
     await ui.press({ key: 'flock-done' })
     expect(written.get('panel')?.value).toMatchObject({ isDoneCollapsed: true })
-    expect(await ui.find({ type: 'Button', label: '▸ Zakończone · 2' })).toBeDefined()
+    expect(await labelOf(ui, 'flock-done')).toBe('▸ Zakończone · 2')
     expect(await has(/Szukam źródeł/)).toBe(false)
     expect(await has(/Piszę scenariusz/)).toBe(false)
     // the running one stays
     expect(await has(/Montuję film/)).toBe(true)
 
     await ui.press({ key: 'flock-done' })
-    expect(await ui.find({ type: 'Button', label: '▾ Zakończone · 2' })).toBeDefined()
+    expect(await labelOf(ui, 'flock-done')).toBe('▾ Zakończone · 2')
     expect(await has(/Szukam źródeł/)).toBe(true)
     await ui.unmount()
   })

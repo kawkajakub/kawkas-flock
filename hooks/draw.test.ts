@@ -230,6 +230,19 @@ test('the collapsed pane line draws its total bar thin', () => {
   expect(lineSvg(line(birds, segs), 440, AT)).toMatch(/class="trk" width="\d+" height="10"/)
 })
 
+test('the sleeping jackdaw is recoloured for each theme, no longer a half-transparent black bird', () => {
+  for (const s of [paneRowSvg(row(null, 'planned'), 440, AT, WORDS), rowSvg(row(null, 'planned'), 600, AT)]) {
+    clean(s)
+    expect(s.includes('opacity=".5"')).toBe(false)
+    expect(s).toContain('class="zbk"')
+    expect(s).toContain('class="zbt"')
+    // a light-theme and a dark-theme colour for the body
+    expect(s).toMatch(/\.zbk\{fill:#[0-9A-F]{6}\}.*@media \(prefers-color-scheme: dark\)\{.*\.zbk\{fill:#[0-9A-F]{6}\}/)
+  }
+  // the classes are only there when a sleeper is
+  expect(paneRowSvg(row('pirat', 'running'), 440, AT, WORDS).includes('.zbk')).toBe(false)
+})
+
 test('grid: tiles cover the height in pieces the engine accepts', () => {
   for (const h of [0, 1, 300, 4096, 4097, 10_000]) {
     const t = gridTiles(h)
