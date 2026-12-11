@@ -142,6 +142,8 @@ declare module 'claude-code' {
       panel: Panel
       /** Ticks once a second while the list is open and a bird is running. */
       now: number
+      /** The pane opened itself at this process's start (openOnStart); a reload does not open it again. */
+      started: boolean
     }
   }
 }

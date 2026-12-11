@@ -38,6 +38,10 @@ const uiAtom = atom({ plugin: 'kawkas-flock', key: 'ui' } as const, { isOpen: fa
 const nowAtom = atom({ plugin: 'kawkas-flock', key: 'now' } as const, 0)
 // The pane's folds (collapse/expand, finished rows folded), as savvy-progress's agents pane keeps them.
 const panelAtom = atom({ plugin: 'kawkas-flock', key: 'panel' } as const, { isCompact: false, isDoneCollapsed: false })
+// True once the pane opened itself at this process's start. Kept by the host for the session only (no `lasts`): a
+// reload or re-enable of the plugin, which runs `session.start` again, does not reopen a pane the person closed,
+// while the next process (a new or resumed session) starts from false.
+const startedAtom = atom({ plugin: 'kawkas-flock', key: 'started' } as const, false)
 
 // Other plugins' state: read, never written. Not declared in our contract, so read as unknown.
 const KR_PLAN = { plugin: 'kawkas-rules', key: 'plan' } as const
@@ -197,10 +201,10 @@ const STEP_SPEC = {
   isDeferred: false,
 } as const
 
-type Settings = { lang: Lang; hideOthers: boolean; ownTools: 'auto' | 'always' | 'never'; stepReports: boolean }
+type Settings = { lang: Lang; hideOthers: boolean; ownTools: 'auto' | 'always' | 'never'; stepReports: boolean; openOnStart: boolean }
 
 // Module scope is fine here: register sets it again on every (re)load.
-let cfg: Settings = { lang: 'pl', hideOthers: true, ownTools: 'auto', stepReports: false }
+let cfg: Settings = { lang: 'pl', hideOthers: true, ownTools: 'auto', stepReports: false, openOnStart: true }
 const words = (): Words => WORDS[cfg.lang]
 
 // Our registered tools, by the full name the engine gave each. A reload drops both the registrations and this map.
@@ -328,6 +332,16 @@ async function autoOpen($: EngineInterface): Promise<void> {
   void $.ui.open({ id: PANE, title: words().pane })
 }
 
+// Opens the pane once per process at the session's start (the setting openOnStart), on its empty state while no agent
+// works. Closed by the person, it stays closed until the next batch (autoOpen) or the next session.
+async function startOpen($: EngineInterface): Promise<void> {
+  if ((await read($, startedAtom)) === true) return
+  await update($, startedAtom, () => true)
+  const at = await $.clock.now()
+  await update($, nowAtom, () => at)
+  void $.ui.open({ id: PANE, title: words().pane }).catch(() => undefined)
+}
+
 /** A planned row's title with its number in the plan, as in the mockup ('4. Sprawdzam fakty'). */
 const numbered = (row: RowView): RowView => {
   const n = /^plan:(\d+)$/.exec(row.key)
@@ -340,6 +354,7 @@ export const register: Register = (on, options) => {
     hideOthers: options.hideOthers !== 'no',
     ownTools: options.ownTools === 'always' || options.ownTools === 'never' ? options.ownTools : 'auto',
     stepReports: options.stepReports === 'all',
+    openOnStart: options.openOnStart !== 'no',
   }
   const { hideOthers, stepReports } = cfg
 
@@ -356,6 +371,7 @@ export const register: Register = (on, options) => {
     ticker?.cancel()
     ticker = $.clock.every(1000, () => void tick($).catch(() => undefined))
     await closeStale($).catch(() => undefined)
+    if (cfg.openOnStart) await startOpen($).catch(() => undefined)
     return started
   })
 

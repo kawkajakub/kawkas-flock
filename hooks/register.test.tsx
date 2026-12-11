@@ -353,7 +353,7 @@ test('a subagent cannot report the plan', async ($, on) => {
   expect(written.has('plan')).toBe(false)
 })
 
-test('the pane opens by itself once per batch', async ($, on) => {
+test('the pane opens by itself once per batch', { options: { openOnStart: 'no' } }, async ($, on) => {
   await start($, on)
   await spawn($, '1')
   await spawn($, '2')
@@ -368,7 +368,33 @@ test('the pane opens by itself once per batch', async ($, on) => {
   expect(opens).toEqual([PANE_ID, PANE_ID])
 })
 
-test('/kawki toggles the pane, /kawki open brings it forward', async ($, on) => {
+test('openOnStart: the pane opens at the start of a session, on its empty state', async ($, on) => {
+  await start($, on)
+  expect(opens).toEqual([PANE_ID])
+  for (const surface of SURFACES) {
+    const ui = await mountPane($, surface)
+    expect(await ui.find({ type: 'Text', text: /żadna kawka/ })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('openOnStart: closed by the person, a reload leaves it shut and the next batch opens it', async ($, on) => {
+  await start($, on)
+  panes.delete(PANE_ID)
+  // A reload or re-enable of the plugin runs session.start again in the same process.
+  await $.session.start({ source: 'startup', cwd: '/', surface: 'desktop', isInteractive: true } as never)
+  expect(opens).toEqual([PANE_ID])
+  await spawn($, '1')
+  expect(opens).toEqual([PANE_ID, PANE_ID])
+})
+
+test('openOnStart no: nothing opens at the start', { options: { openOnStart: 'no' } }, async ($, on) => {
+  await start($, on)
+  expect(opens).toEqual([])
+  expect(written.has('started')).toBe(false)
+})
+
+test('/kawki toggles the pane, /kawki open brings it forward', { options: { openOnStart: 'no' } }, async ($, on) => {
   await start($, on)
   expect((await kawki($)).text).toBe('Stadko kawek otwarte.')
   expect(panes.has(PANE_ID)).toBe(true)
@@ -389,7 +415,7 @@ test('13 spawns: 12 different costumes, then a new cycle', async ($, on) => {
   expect(first).toContain(flock.runs[12]?.costume)
 })
 
-test('a denied spawn changes nothing and opens nothing', async ($, on) => {
+test('a denied spawn changes nothing and opens nothing', { options: { openOnStart: 'no' } }, async ($, on) => {
   await start($, on, { spawn: 'deny' })
   await spawn($, '1')
   expect(flockOf().runs).toEqual([])

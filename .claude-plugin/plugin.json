@@ -1,7 +1,7 @@
 {
   "name": "kawkas-flock",
-  "version": "0.3.2",
-  "description": "Kawka's Flock (Stadko kawek) for Claude Code: a side pane with a flock of pixel-art jackdaws in costumes, one per subagent, with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress. It opens by itself when agents start; /kawki shows or hides it.",
+  "version": "0.4.0",
+  "description": "Kawka's Flock (Stadko kawek) for Claude Code: a side pane with a flock of pixel-art jackdaws in costumes, one per subagent, with each agent's task, model, steps, tokens, estimated cost and time, and the plan's progress. It opens at the start of every session and when agents start; /kawki shows or hides it.",
   "author": {
     "name": "Kawka"
   },
@@ -15,6 +15,16 @@
       "options": [
         "pl",
         "en"
+      ]
+    },
+    "openOnStart": {
+      "type": "string",
+      "title": "Open the pane at start",
+      "description": "yes: open the flock pane at the start of every session, empty until agents work; if you close it, it stays closed until the next batch of agents or the next session. no: open it only when agents start.",
+      "default": "yes",
+      "options": [
+        "yes",
+        "no"
       ]
     },
     "hideOthers": {

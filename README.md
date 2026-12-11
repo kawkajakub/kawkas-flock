@@ -10,9 +10,10 @@ English is a setting.
 
 ## What you see
 
-**The pane "Stadko kawek"** (English: "Kawka's flock") at the side of the conversation. It opens by itself when an
-agent starts (once per batch of agents; if you close it, it stays closed until the next batch). The command `/kawki`
-shows or hides it, and `/kawki open` brings it forward.
+**The pane "Stadko kawek"** (English: "Kawka's flock") at the side of the conversation. It opens by itself at the
+start of every session, saying "Na razie żadna kawka nie pracuje." (no agents yet) until the first agent starts
+(setting `openOnStart`), and again when a batch of agents starts. If you close it, it stays closed until the next
+batch of agents or the next session. The command `/kawki` shows or hides it, and `/kawki open` brings it forward.
 
 At the top: the plan's title and three tiles, the estimated cost, the tokens and the time. Below, one row per agent:
 - the jackdaw in its costume and the agent's task,
@@ -83,6 +84,7 @@ Credit: the agent tracking and the price table are adapted from savvy-progress b
 | Setting | Values (default first) | What it does |
 |---|---|---|
 | `language` | `pl`, `en` | Labels of the pane: Polish or English. |
+| `openOnStart` | `yes`, `no` | `yes`: open the pane at the start of every session (new or resumed), empty until agents work; if you close it, it stays closed until the next batch of agents or the next session. `no`: open it only when agents start, as before 0.4.0. |
 | `hideOthers` | `yes`, `no` | `yes`: keep the savvy-progress agents pane closed while the flock pane has agents or a plan to show, since it shows the same; `no`: leave it. The bands above the prompt are never hidden. |
 | `ownTools` | `auto`, `always`, `never` | `auto`: add the flock's own progress and step tools only where kawkas-rules (progress) or savvy-progress (step) does not already provide one; `always`; `never`. |
 | `stepReports` | `off`, `all` | `off`: only agents that report their steps on their own fill their bar (as before, for example the /savvy-flow workers); `all`: every subagent is asked, in one line of its brief, to report its steps. |
@@ -113,6 +115,9 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.4.0 — the pane opens at the start of every session, not only when the first agent starts (new setting
+  `openOnStart`, default `yes`). Until an agent works it shows "Na razie żadna kawka nie pracuje." Closed by hand, it
+  stays closed until the next batch of agents or the next session; a reload of the plugin does not reopen it.
 - 0.3.2 — context, tokens and time stay visible at any pane width. In a row, the step note gives way first, then
   the cost, then the word "kontekst" (shortened to "ctx"); in a very narrow pane the numbers also reach left under
   the jackdaw and, as a last resort, shrink. The header tiles shrink their values instead of cutting them. The folded
