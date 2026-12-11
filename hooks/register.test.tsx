@@ -260,6 +260,17 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
+  test(`${surface}: folded, the pane still shows context, tokens and time`, async ($, on) => {
+    await start($, on)
+    await spawn($, '1', 'Szukam źródeł')
+    await step($, '1')
+    const ui = await mountPane($, surface)
+    await ui.press({ key: 'flock-compact' })
+    const info = await ui.find({ type: 'Text', text: /kontekst \d+% · .*tokenów · \d+:\d\d · ≈\$/ })
+    expect(info).toBeDefined()
+    await ui.unmount()
+  })
+
   test(`${surface}: the finished rows fold under their heading and unfold again`, async ($, on) => {
     await start($, on)
     await spawn($, '1', 'Szukam źródeł')
@@ -312,6 +323,28 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 }
+
+test('terminal: in a narrow pane the stats move to their own line instead of being cut', async ($, on) => {
+  await start($, on)
+  await spawn($, '1', 'Szukam źródeł')
+  await step($, '1')
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE_ID, props: { ...PANE, bodyColumns: 30 } as never })
+  const stats = await ui.find({ type: 'Text', text: /^\s+kontekst \d+% · .* · \d+:\d\d$/ })
+  expect(stats).toBeDefined()
+  expect(String(stats?.props.wrap)).toBe('wrap')
+  await ui.unmount()
+})
+
+test('desktop: the drawings carry no fixed size, so a narrower pane scales them instead of cutting them', async ($, on) => {
+  await start($, on)
+  await spawn($, '1')
+  const ui = await mountPane($, 'desktop')
+  for (const el of await ui.findAll({ type: 'Svg' })) {
+    expect(el.props.width).toBeUndefined()
+    expect(el.props.height).toBeUndefined()
+  }
+  await ui.unmount()
+})
 
 test('a subagent cannot report the plan', async ($, on) => {
   await start($, on)

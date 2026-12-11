@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
 import { COSTUME_KEYS } from './keys'
 import { COSTUME_COLOR } from './costumes'
-import { GRID_STEP, GRID_TILE, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, rowSvg } from './draw'
+import { GRID_STEP, GRID_TILE, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, paneStats, rowSvg } from './draw'
 
 const AT = 1_000_000
 const STATES: readonly BirdState[] = ['running', 'done', 'failed', 'planned']
@@ -241,6 +241,46 @@ test('the sleeping jackdaw is recoloured for each theme, no longer a half-transp
   }
   // the classes are only there when a sleeper is
   expect(paneRowSvg(row('pirat', 'running'), 440, AT, WORDS).includes('.zbk')).toBe(false)
+})
+
+const WIDTHS = [160, 220, 280, 360, 500, 800, 1200]
+const LONG = { ctxPct: 100, tokens: '1.25M', cost: '≈$123.45', time: '1:02:15', steps: '12/14', note: 'przeglądam bardzo długą listę klatek filmu' }
+
+test('pane: context, tokens and time are whole in every row at every width', () => {
+  for (const w of WIDTHS) for (const k of COSTUME_KEYS) for (const st of ['running', 'done', 'failed'] as const) {
+    const s = paneRowSvg(row(k, st, LONG), w, AT, WORDS)
+    clean(s)
+    expect(s).toContain('100%')
+    expect(s).toContain('1.25M')
+    expect(s).toContain('1:02:15')
+    // the stats are right-aligned at the edge, never cut with an ellipsis
+    const stats = /<text class="s" x="(\d+)" y="50" font-size="([\d.]+)" text-anchor="end">([^<]*)<\/text>/.exec(s)
+    expect(stats?.[1]).toBe(String(w))
+    expect(Number(stats?.[2])).toBeGreaterThanOrEqual(9)
+    expect(stats?.[3]?.includes('…')).toBe(false)
+  }
+})
+
+test('pane: the stats give way in order — note, cost, word — and keep the step count', () => {
+  const wide = paneStats(row('pirat', 'running', LONG), WORDS, 800, '12/14', 44)
+  expect(wide.text).toContain('kontekst 100%')
+  expect(wide.text).toContain('≈$123.45')
+  const narrow = paneStats(row('pirat', 'running', LONG), WORDS, 220, '12/14', 44)
+  expect(narrow.text.includes('≈$')).toBe(false)
+  expect(narrow.text).toContain('1.25M')
+  expect(narrow.text).toContain('1:02:15')
+  for (const w of WIDTHS) {
+    const st = paneStats(row('pirat', 'running', LONG), WORDS, w, '12/14', 44)
+    expect(st.w).toBeLessThanOrEqual(w)
+  }
+})
+
+test('pane: header tiles shrink their values instead of cutting them', () => {
+  for (const w of WIDTHS) {
+    const s = paneHeaderSvg({ title: 'Odcinek 3', cost: '≈$123.45', tokens: '1.25M tokenów', time: '1:02:15', hiddenRows: 0 }, w, WORDS)
+    clean(s)
+    for (const v of ['≈$123.45', '>1.25M<', '1:02:15']) expect(s).toContain(v)
+  }
 })
 
 test('grid: tiles cover the height in pieces the engine accepts', () => {

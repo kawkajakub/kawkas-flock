@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, Panel, PlanView, RowView, Run, RunStatus, Ui } from '../types'
 import { COSTUME_COLOR } from './costumes'
-import { DONE_MS, LINE_H, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, lineSvg, paneHeaderSvg, paneRowSvg } from './draw'
+import { DONE_MS, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, lineSvg, paneHeaderSvg, paneRowSvg } from './draw'
 import type { PaneWords } from './draw'
 import { COSTUME_KEYS } from './keys'
 import {
@@ -507,15 +507,27 @@ export const register: Register = (on, options) => {
       />
     )
 
+    // The folded pane's own line of numbers: the fullest context of the agents (running ones first), the tokens, the
+    // time and the cost. A Text wraps, so at any width all of it shows.
+    const worked = rows.filter(row => row.state !== 'planned')
+    const pool = worked.some(row => row.state === 'running') ? worked.filter(row => row.state === 'running') : worked
+    const maxCtx = pool.length ? Math.max(...pool.map(row => fin(row.ctxPct))) : null
+    const compactInfo = [maxCtx === null ? '' : `${w.ctx} ${maxCtx}%`, view.header.tokens, view.header.time, view.header.cost].filter(Boolean).join(' · ')
+
     // The terminal's element table is completed with an `Svg` that draws nothing: test the surface too.
     if (e.surface !== 'terminal' && 'Svg' in r) {
       const { Svg } = r
-      const W = Math.max(240, Math.min(900, fin(e.props.bodyColumns, 60) * 8 - 8))
+      // No width or height on the Svgs: each takes its own size up to the pane's width and scales down past it, so a
+      // narrower pane than bodyColumns suggests shrinks the drawings instead of cutting their right side.
+      const W = Math.max(160, Math.min(1200, fin(e.props.bodyColumns, 60) * 8 - 8))
       const hd = view.header
       if (p.isCompact) {
         return (
           <Box flexDirection="column" gap={1}>
-            <Svg key="flock-line" source={lineSvg(view.line, W, at, { thin: true })} alt={clipAlt(view.line.summary || hd.title)} width={W} height={LINE_H} />
+            <Svg key="flock-line" source={lineSvg(view.line, W, at, { thin: true })} alt={clipAlt(view.line.summary || hd.title)} />
+            <Text dimColor wrap="wrap">
+              {compactInfo}
+            </Text>
             {toggleCompact}
           </Box>
         )
@@ -525,25 +537,22 @@ export const register: Register = (on, options) => {
           key={`flock-row-${row.key}`}
           source={paneRowSvg(row, W, at, w)}
           alt={clipAlt(`${row.costumeName}: ${row.title}`)}
-          width={W}
-          height={row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H}
         />
       )
       const lines = 1 + (finished.length > 0 ? 1 : 0)
-      const gridH = PANE_HEAD_H + lines * TEXT_LINE_H + shownRows.reduce((sum, row) => sum + (row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H), 0)
+      // The drawings scale down in a pane narrower than W but the button lines do not: they count half again.
+      const gridH = PANE_HEAD_H + Math.round(lines * TEXT_LINE_H * 1.5) + shownRows.reduce((sum, row) => sum + (row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H), 0)
       return (
         <Box flexDirection="column">
           {/* The dotted grid sizes the pane; the content lies over it, as an absolute Box paints over what is before it. */}
           {gridTiles(gridH).map((tileH, i) => (
-            <Svg key={`flock-grid-${i}`} source={gridSvg(W, tileH)} alt={GRID_ALT} width={W} height={tileH} />
+            <Svg key={`flock-grid-${i}`} source={gridSvg(W, tileH)} alt={GRID_ALT} />
           ))}
           <Box flexDirection="column" position="absolute" top={0} left={0} right={0}>
             <Svg
               key="flock-header"
               source={paneHeaderSvg(hd, W, w)}
               alt={clipAlt(`${hd.title}: ${hd.cost}, ${hd.time}`)}
-              width={W}
-              height={PANE_HEAD_H}
             />
             {toggleCompact}
             {before.map(rowSvg)}
@@ -566,7 +575,7 @@ export const register: Register = (on, options) => {
       </Box>
     )
     const totals = (
-      <Text dimColor wrap="truncate-end">
+      <Text dimColor wrap="wrap">
         {[hd.hiddenRows > 0 ? `+${hd.hiddenRows}` : '', hd.cost, hd.tokens, hd.time].filter(Boolean).join(' · ')}
       </Text>
     )
@@ -574,7 +583,9 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column">
           {head}
-          {totals}
+          <Text dimColor wrap="wrap">
+            {compactInfo}
+          </Text>
           <Text wrap="truncate-end">
             {rows.map(row => (
               <Text key={`flock-glyph-${row.key}`} color={row.costume ? COSTUME_COLOR[row.costume] : undefined} dimColor={!row.costume}>
@@ -591,6 +602,8 @@ export const register: Register = (on, options) => {
       const meta = [row.costumeName, row.meta].filter(Boolean).join(' · ')
       const step = [row.steps, row.note].filter(Boolean).join(' · ')
       const stats = row.state === 'planned' ? row.statusWord : [`${w.ctx} ${row.ctxPct}%`, row.tokens, row.cost, row.time].filter(Boolean).join(' · ')
+      // Beside the bar while it fits the width; otherwise on a line of its own that wraps, never cut.
+      const isBeside = 2 + barW + 1 + [...stats].length <= cols
       return (
         <Box key={`flock-row-${row.key}`} flexDirection="column" marginTop={1}>
           <Text wrap="truncate-end">
@@ -607,8 +620,13 @@ export const register: Register = (on, options) => {
           </Text>
           <Text wrap="truncate-end">
             <Text color={color} dimColor={!color}>{`  ${barText(row.pct, barW)}`}</Text>
-            <Text dimColor>{` ${stats}`}</Text>
+            {isBeside && <Text dimColor>{` ${stats}`}</Text>}
           </Text>
+          {!isBeside && (
+            <Text dimColor wrap="wrap">
+              {`  ${stats}`}
+            </Text>
+          )}
         </Box>
       )
     }

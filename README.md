@@ -1,4 +1,4 @@
-<p align="center"><img src=".claude-plugin/icon.png" width="160" alt="Kawka's Flock icon: three pixel-art jackdaws on a wire, dressed as a firefighter, a wizard and an astronaut"></p>
+<p align="center"><img src=".claude-plugin/icon.png" width="160" alt="Kawka's Flock icon: three flat-drawn jackdaws on a wire on a yellow tile, dressed as an astronaut, a wizard and a firefighter"></p>
 
 # Kawka's Flock
 
@@ -100,8 +100,9 @@ claude plugin install kawkas-flock@kawkas-flock
 ```
 Then start a new session.
 
-Icon: three jackdaws from the costume gallery (firefighter, wizard, astronaut) on a wire, drawn by `make_icon.py`
-(`python make_icon.py .claude-plugin/icon.png`).
+Icon: three jackdaws from the costume gallery (astronaut, wizard, firefighter) on a wire, in the same flat style as
+the other Kawka plugin icons (Kawka's Rules, Kawka's Cleanup), drawn by `make_icon.py`
+(`python make_icon.py .claude-plugin/icon.png`; add a second path to also save a 64 px preview).
 
 ## Tests
 
@@ -112,6 +113,12 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.3.2 — context, tokens and time stay visible at any pane width. In a row, the step note gives way first, then
+  the cost, then the word "kontekst" (shortened to "ctx"); in a very narrow pane the numbers also reach left under
+  the jackdaw and, as a last resort, shrink. The header tiles shrink their values instead of cutting them. The folded
+  pane shows a line with context, tokens, time and cost, which wraps. The drawings no longer have a fixed size, so a
+  pane narrower than expected scales them down instead of cutting off their right side. In the terminal, the numbers
+  move to a line of their own when they do not fit beside the bar.
 - 0.3.1 — the sleeping jackdaw of a planned task is easier to see in both themes: a soft grey bird on a pale tile in
   the light theme and a light grey one on a dark tile in the dark theme, instead of a half-transparent black bird
   (which nearly vanished in the dark theme). It still sleeps: closed eye, zzz, no costume. The tests no longer use

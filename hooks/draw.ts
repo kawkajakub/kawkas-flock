@@ -523,11 +523,53 @@ const words = (v: unknown): PaneWords => {
   return { cost: str(o.cost), tokens: str(o.tokens), time: str(o.time), ctx: str(o.ctx) }
 }
 
+/** textWidth is an estimate: what must not be cut is measured this much wider. */
+const SAFE = 1.1
+
+/** The largest font size from `max` down to `min` at which `s` fits `room`; `min` when none does. */
+const fitSize = (s: string, room: number, max: number, min: number): number => {
+  const w = textWidth(s, max) * SAFE
+  return w <= room ? max : Math.max(min, Math.floor((max * room / w) * 2) / 2)
+}
+
+export type PaneStats = { text: string; size: number; w: number }
+
+/**
+ * A row's "context N% · tokens  cost  time", fitted to `room` px while leaving the step count (`steps`) its place:
+ * the first variant that fits wins; context, tokens and time are in every variant, the cost only in the roomy ones.
+ */
+export function paneStats(row: RowView | Record<string, unknown>, labels: PaneWords, room: number, steps = '', left = 0): PaneStats {
+  const R = obj(row)
+  const L = words(labels)
+  const pct = `${Math.round(clamp(fin(R.ctxPct, 0), 0, 100))}%`
+  const tok = str(R.tokens), cost = str(R.cost), time = str(R.time)
+  const word = L.ctx || 'ctx'
+  const join = (parts: string[], sep: string) => parts.filter(Boolean).join(sep)
+  const variants = [
+    join([join([`${word} ${pct}`, tok], ' · '), cost, time], '    '),
+    join([`${word} ${pct}`, tok, cost, time], ' · '),
+    join([`${word} ${pct}`, tok, time], ' · '),
+    join([`ctx ${pct}`, tok, time], ' · '),
+  ]
+  const R0 = Math.max(20, fin(room, 200))
+  const keep = steps ? textWidth(steps, 11) + 10 : 0
+  const lead = clamp(fin(left, 0), 0, R0 / 2)
+  // Right of the text column with the step count beside them; then without the steps; then (a very narrow pane)
+  // reaching left under the jackdaw too: the stats come before the steps.
+  for (const k of [lead + keep, lead, 0]) for (const v of variants) {
+    const w = textWidth(v, 11) * SAFE
+    if (w <= R0 - k) return { text: v, size: 11, w }
+  }
+  const last = variants[variants.length - 1] as string
+  const size = fitSize(last, R0, 11, 7)
+  return { text: last, size, w: textWidth(last, size) * SAFE }
+}
+
 /** The plan title and three tiles: cost, tokens, time (mockup `layoutA`'s head). */
 export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWords): string {
   const H = obj(header)
   const L = words(labels)
-  const W = dim(width, 200)
+  const W = dim(width, 160)
   const hidden = Math.max(0, Math.round(fin(H.hiddenRows, 0)))
   const more = hidden > 0 ? `+${hidden}` : ''
   const title = fitText(str(H.title), 14, W - (more ? textWidth(more, 11) + 12 : 0))
@@ -538,9 +580,12 @@ export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWor
   const tiles: [string, string][] = [[L.cost, str(H.cost)], [L.tokens, str(H.tokens).split(' ')[0] ?? ''], [L.time, str(H.time)]]
   tiles.forEach(([k, v], i) => {
     const x = Math.round(i * (tw + gap))
+    // A narrow tile shrinks its value rather than cutting it.
+    const pad = tw < 80 ? 6 : 9
+    const ks = fitSize(k, tw - 2 * pad, 11, 9), vs = fitSize(v, tw - 2 * pad, 15, 9)
     b += `<rect class="tile" x="${x}" y="26" width="${Math.round(tw)}" height="40" rx="8"/>` +
-      `<text class="s" x="${x + 9}" y="42" font-size="11">${esc(fitText(k, 11, tw - 14))}</text>` +
-      `<text class="t" x="${x + 9}" y="59" font-size="15" font-weight="600">${esc(fitText(v, 15, tw - 14))}</text>`
+      `<text class="s" x="${x + pad}" y="42" font-size="${ks}">${esc(fitText(k, ks, tw - 2 * pad))}</text>` +
+      `<text class="t" x="${x + pad}" y="59" font-size="${vs}" font-weight="600">${esc(fitText(v, vs, (tw - 2 * pad) * 1.15))}</text>`
   })
   return svg(W, PANE_HEAD_H, ctx(0, false), ['t', 's', 'tile'], b)
 }
@@ -549,7 +594,7 @@ export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWor
 export function paneRowSvg(row: RowView, width: number, at: number, labels: PaneWords): string {
   const R = obj(row)
   const L = words(labels)
-  const W = dim(width, 200)
+  const W = dim(width, 160)
   const t = fin(at, 0)
   const state = birdState(R.state)
   const tx = 44
@@ -582,13 +627,18 @@ export function paneRowSvg(row: RowView, width: number, at: number, labels: Pane
   b += `<text x="${tx}" y="34" font-size="11"><tspan fill="${color}" font-weight="600">${esc(name)}</tspan>` +
     (metaS ? `<tspan class="s">${esc(metaS)}</tspan>` : '') + (failS ? `<tspan fill="${RED}">${esc(failS)}</tspan>` : '') + '</text>'
 
-  const ctxPct = Math.round(clamp(fin(R.ctxPct, 0), 0, 100))
-  const right = [`${L.ctx || 'ctx'} ${ctxPct}% · ${str(R.tokens)}`, str(R.cost), str(R.time)].filter(Boolean).join('    ')
-  const rightS = fitText(right, 11, (W - tx) * 0.6)
+  // Context, tokens and time are never cut: the step note gives way first, then the cost, the spacing and the word
+  // "context"; as a last resort the stats shrink.
+  // The line is below the jackdaw, so in a very narrow pane the stats may reach left of the text column.
+  const st = paneStats(R, L, W, str(R.steps), tx)
   const step = [str(R.steps), str(R.note)].filter(Boolean).join(' · ')
-  const stepS = fitText(step, 11, W - tx - textWidth(rightS, 11) - 12)
+  const stepRoom = W - tx - st.w - 10
+  let stepS = fitText(step, 11, stepRoom)
+  // A cut that eats into the count itself ('3/…') shows the bare count instead, when it fits.
+  if (stepS.endsWith(' · …')) stepS = str(R.steps)
+  if (stepS !== step && !stepS.startsWith(str(R.steps))) stepS = textWidth(str(R.steps), 11) <= stepRoom ? str(R.steps) : ''
   if (stepS) b += `<text class="t" x="${tx}" y="50" font-size="11">${esc(stepS)}</text>`
-  if (rightS) b += `<text class="s" x="${W}" y="50" font-size="11" text-anchor="end">${esc(rightS)}</text>`
+  b += `<text class="s" x="${W}" y="50" font-size="${st.size}" text-anchor="end">${esc(st.text)}</text>`
 
   // The thin bar sits where the middle of the old 10 px one was.
   b += `<g transform="translate(${tx},${67 - Math.ceil(THIN.h / 2)})">${bar(cx, key, W - tx, pctOf(R.pct), state, THIN)}</g>`
