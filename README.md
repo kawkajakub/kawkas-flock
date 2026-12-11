@@ -90,6 +90,11 @@ Credit: the agent tracking and the price table are adapted from savvy-progress b
 ## Install
 
 ```
+claude plugin marketplace add kawkajakub/kawkas-rules
+claude plugin install kawkas-flock@kawkas-rules
+```
+Alternatively, straight from this repository:
+```
 claude plugin marketplace add kawkajakub/kawkas-flock
 claude plugin install kawkas-flock@kawkas-flock
 ```
