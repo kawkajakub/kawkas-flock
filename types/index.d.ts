@@ -35,6 +35,8 @@ export type Run = {
   costume: CostumeKey
   /** The batch the run belongs to; the views show the current epoch only. */
   epoch: number
+  /** Started by a workflow script: `$.agent.list()` never names it, so its absence there says nothing. */
+  isWorkflow?: boolean
 }
 
 /** State kept with the conversation (`lasts: "transcript"`): runs, the costume deck and the batch counter. */
@@ -53,7 +55,7 @@ export type OwnPlan = { title: string; tasks: PlanTask[]; total: number; done: n
 /** A plan from any source, normalised. */
 export type PlanView = OwnPlan & { source: 'own' | 'kawkas-rules' | 'savvy-progress' }
 
-/** `dismissed`: the view signature hidden with the close button ('' = nothing hidden). */
+/** `dismissed`: the plan signature the pane last opened for, '-' for no plan, '' when it has not opened in this session. */
 export type Ui = { isOpen: boolean; dismissed: string }
 
 /** The side pane's own folds, as savvy-progress's agents pane has them. */
@@ -130,7 +132,12 @@ export type FlockView = {
   sig: string
   line: LineView
   header: HeaderView
+  /** At most MAX_ROWS rows; when cutting, the latest failed ones stay first, up to half the rows. */
   rows: RowView[]
+  /** All finished (done and failed) runs of the batch, also those cut from `rows`. */
+  finished: number
+  /** The fullest context, 0..100, of all running agents (of all agents when none runs); null without agents. */
+  ctxPct: number | null
 }
 
 declare module 'claude-code' {
@@ -142,7 +149,7 @@ declare module 'claude-code' {
       panel: Panel
       /** Ticks once a second while the list is open and a bird is running. */
       now: number
-      /** The pane opened itself at this process's start (openOnStart); a reload does not open it again. */
+      /** This process's session start has run; a reload does not open the pane again. */
       started: boolean
     }
   }

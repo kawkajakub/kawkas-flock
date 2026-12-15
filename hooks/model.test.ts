@@ -452,6 +452,32 @@ test('viewOf: without a plan the percent is the mean over visible runs (English 
   expect(all?.line).toMatchObject({ percent: 67, isFinished: true, isRunning: false })
 })
 
+test('viewOf: many running agents never push the failed ones out; counts and context cover every agent', () => {
+  let f = emptyFlock()
+  for (let i = 0; i < 12; i++) f = spawn(f, `r${i}`, `t${i}`, '', i, i)
+  f = stepped(f, 'r9', { input_tokens: 500_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 'claude-opus-5-5')
+  f = completed(f, 'r10', false, 100)
+  f = completed(f, 'r11', false, 101)
+  f = completed(f, 'r0', true, 102)
+  const v = viewOf(f, null, closed, 200, 'pl')
+  if (!v) throw new Error('no view')
+  expect(v.rows.map(r => r.key)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r11', 'r10'])
+  expect(v.header.hiddenRows).toBe(12 - MAX_ROWS)
+  expect(v.finished).toBe(3)
+  expect(v.ctxPct).toBe(50)
+})
+
+test('viewOf: many failed agents never push the running ones out', () => {
+  let f = emptyFlock()
+  for (let i = 0; i < 12; i++) f = spawn(f, `r${i}`, `t${i}`, '', i, i)
+  for (let i = 0; i < 8; i++) f = completed(f, `r${i}`, false, 100 + i)
+  expect(viewOf(f, null, closed, 200, 'pl')?.rows.map(r => r.key)).toEqual(['r8', 'r9', 'r10', 'r11', 'r7', 'r6', 'r5', 'r4'])
+  // With room left, the other failed ones fill it.
+  f = completed(f, 'r11', true, 110)
+  f = completed(f, 'r10', true, 111)
+  expect(viewOf(f, null, closed, 200, 'pl')?.rows.map(r => r.key)).toEqual(['r8', 'r9', 'r7', 'r6', 'r5', 'r4', 'r3', 'r2'])
+})
+
 test('viewOf: limits and hidden counts; running birds kept first', () => {
   const titles = Array.from({ length: 20 }, (_, i) => `t${i}`)
   const plan = planView(titles)

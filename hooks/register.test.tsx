@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { Flock } from '../types'
+import { countStep } from './register'
 
 const PLUGIN = 'kawkas-flock'
 const PANE_ID = 'kawkas-flock'
@@ -30,6 +31,8 @@ type Setup = { tools?: string[]; spawn?: 'deny'; agents?: { id: string; taskStat
 let written = new Map<string, { value: unknown; lasts?: string }>()
 // The prompts subagents were started with, as they reached the engine.
 let prompts: string[] = []
+// The model requests of subagents that reached the engine.
+let requests = 0
 // Panes: every open asked for (in order), and the ones open now.
 let opens: string[] = []
 let panes = new Set<string>()
@@ -38,6 +41,7 @@ let panes = new Set<string>()
 async function start($: Engine, on: On, setup: Setup = {}) {
   written = new Map()
   prompts = []
+  requests = 0
   opens = []
   panes = new Set()
   const clock = mock.clock(on, { now: T0 })
@@ -67,6 +71,7 @@ async function start($: Engine, on: On, setup: Setup = {}) {
   on('agent.list', () => ({ value: setup.agents ?? [] }) as never)
   on('agent.spawn', (_$, e) => (prompts.push(e.prompt), setup.spawn === 'deny' ? { deny: 'no' } : { model: 'claude-opus-5-5', agentId: `agent-${e.tool_use_id}` }))
   on('turn.step', async function* (_$, e) {
+    requests++
     return { turnId: e.turnId, index: 0, answer: '', toolUses: [], stopReason: 'tool_use', usage: USAGE } as never
   })
   on('turn.complete', () => ({ text: '' }))
@@ -77,8 +82,9 @@ async function start($: Engine, on: On, setup: Setup = {}) {
   return { clock, registered }
 }
 
-const spawn = ($: Engine, id: string, description = `Task ${id}`, prompt = 'Do the thing.', subagentType = 'general-purpose') =>
+const spawn = ($: Engine, id: string, description = `Task ${id}`, prompt = 'Do the thing.', subagentType = 'general-purpose', workflow?: { runId: string; index: number }) =>
   $.agent.spawn({
+    ...(workflow ? { workflow } : {}),
     tool_use_id: id,
     prompt,
     description,
@@ -92,8 +98,11 @@ const complete = ($: Engine, id: string, reason: 'answer' | 'error') =>
 
 async function step($: Engine, id: string) {
   const stream = $.turn.step({ turnId: `t-${id}`, index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId: `agent-${id}` } as never)
-  for await (const _ of stream as AsyncIterable<unknown>) {
-    // drain
+  const chunks = (stream as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+  // Drained by hand: the last value is what the turn step returned.
+  for (;;) {
+    const got = await chunks.next()
+    if (got.done) return got.value as unknown
   }
 }
 
@@ -101,6 +110,22 @@ const mountPane = ($: Engine, surface: (typeof SURFACES)[number]) =>
   $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE_ID, props: PANE as never })
 
 const kawki = ($: Engine, args = '') => $.command.run({ command: 'kawki', args } as never) as Promise<{ text?: string }>
+
+/** savvy-progress as far as its agents pane goes: it opens it by itself at a session's start, and from /agents-info. */
+const SAVVY = {
+  name: 'savvy-progress',
+  register: (on: On) => {
+    on('session.start', async ($, e, next) => {
+      const started = await next(e)
+      await $.ui.open({ id: 'savvy-agents', title: 'Agents' })
+      return started
+    })
+    on('command.run', { command: 'agents-info' }, async $ => {
+      await $.ui.open({ id: 'savvy-agents', title: 'Agents' })
+      return { text: 'opened' }
+    })
+  },
+} as const
 
 const flockOf = (): Flock => (written.get('flock')?.value as Flock | undefined) ?? { runs: [], deck: [], epoch: 0, planSig: '' }
 const nowOf = () => (written.get('now')?.value as number | undefined) ?? 0
@@ -353,19 +378,37 @@ test('a subagent cannot report the plan', async ($, on) => {
   expect(written.has('plan')).toBe(false)
 })
 
-test('the pane opens by itself once per batch', { options: { openOnStart: 'no' } }, async ($, on) => {
+test('closed by the person, the pane opens by itself again only for a new plan', { options: { openOnStart: 'no' } }, async ($, on) => {
   await start($, on)
   await spawn($, '1')
   await spawn($, '2')
   expect(opens).toEqual([PANE_ID])
-  // The person closes it: further agents of the same batch leave it shut.
   panes.delete(PANE_ID)
   await spawn($, '3')
   expect(opens).toEqual([PANE_ID])
-  // A new batch (nothing running, no plan) opens it again.
+  // A new batch without a plan leaves it shut.
   for (const id of ['1', '2', '3']) await complete($, id, 'answer')
   await spawn($, '4')
+  expect(opens).toEqual([PANE_ID])
+  // The first agent of a plan opens it, the plan's later ones do not.
+  await $.tool.call({ tool: PROGRESS, title: 'Plan', tasks: [{ title: 'A', level: 'Z1' }] } as never)
+  await spawn($, '5')
   expect(opens).toEqual([PANE_ID, PANE_ID])
+  panes.delete(PANE_ID)
+  for (const id of ['4', '5']) await complete($, id, 'answer')
+  await spawn($, '6')
+  expect(opens).toEqual([PANE_ID, PANE_ID])
+  await $.tool.call({ tool: PROGRESS, title: 'Inny plan', tasks: [{ title: 'B', level: 'Z1' }] } as never)
+  await spawn($, '7')
+  expect(opens).toEqual([PANE_ID, PANE_ID, PANE_ID])
+})
+
+test('closed with /kawki, the pane stays shut when agents start', { options: { openOnStart: 'no' } }, async ($, on) => {
+  await start($, on)
+  await kawki($)
+  await kawki($)
+  await spawn($, '1')
+  expect(panes.has(PANE_ID)).toBe(false)
 })
 
 test('openOnStart: the pane opens at the start of a session, on its empty state', async ($, on) => {
@@ -378,20 +421,37 @@ test('openOnStart: the pane opens at the start of a session, on its empty state'
   }
 })
 
-test('openOnStart: closed by the person, a reload leaves it shut and the next batch opens it', async ($, on) => {
+test('openOnStart: closed by the person, a reload and agents leave it shut, a new plan opens it', async ($, on) => {
   await start($, on)
   panes.delete(PANE_ID)
   // A reload or re-enable of the plugin runs session.start again in the same process.
   await $.session.start({ source: 'startup', cwd: '/', surface: 'desktop', isInteractive: true } as never)
   expect(opens).toEqual([PANE_ID])
   await spawn($, '1')
+  expect(opens).toEqual([PANE_ID])
+  await $.tool.call({ tool: PROGRESS, title: 'Plan', tasks: [{ title: 'A', level: 'Z1' }] } as never)
+  await spawn($, '2')
   expect(opens).toEqual([PANE_ID, PANE_ID])
 })
 
 test('openOnStart no: nothing opens at the start', { options: { openOnStart: 'no' } }, async ($, on) => {
   await start($, on)
   expect(opens).toEqual([])
-  expect(written.has('started')).toBe(false)
+})
+
+test('the savvy-progress agents pane stays shut, also beside an idle flock, unless /agents-info asks for it', { plugins: [SAVVY] }, async ($, on) => {
+  await start($, on)
+  expect(opens).toEqual([PANE_ID])
+  await $.command.run({ command: 'agents-info', args: '' } as never)
+  expect(opens).toEqual([PANE_ID, 'savvy-agents'])
+  // Only that once: by itself it stays shut again.
+  await $.session.start({ source: 'startup', cwd: '/', surface: 'desktop', isInteractive: true } as never)
+  expect(opens).toEqual([PANE_ID, 'savvy-agents'])
+})
+
+test('hideOthers no: the savvy-progress agents pane opens', { plugins: [SAVVY], options: { hideOthers: 'no' } }, async ($, on) => {
+  await start($, on)
+  expect(opens).toContain('savvy-agents')
 })
 
 test('/kawki toggles the pane, /kawki open brings it forward', { options: { openOnStart: 'no' } }, async ($, on) => {
@@ -441,10 +501,95 @@ test('a new session closes runs whose completion was missed, by the task status'
   const agents: { id: string; taskStatus: string }[] = []
   await start($, on, { agents })
   for (const id of ['1', '2', '3', '4']) await spawn($, id)
+  await step($, '4')
   agents.push({ id: 'agent-1', taskStatus: 'completed' }, { id: 'agent-2', taskStatus: 'running' }, { id: 'agent-3', taskStatus: 'killed' })
   await $.session.start({ source: 'resume', cwd: '/', surface: 'desktop', isInteractive: true } as never)
   expect(flockOf().runs.map(r => r.status)).toEqual(['done', 'running', 'failed', 'failed'])
 })
+
+test('missed completions are closed during the session; a running workflow agent is never called failed', async ($, on) => {
+  const agents: { id: string; taskStatus: string }[] = []
+  const { clock } = await start($, on, { agents })
+  for (const id of ['1', '2', '3', '4']) await spawn($, id)
+  await step($, '4')
+  await spawn($, 'wf', 'Workflow task', 'Do the thing.', 'general-purpose', { runId: 'wf_1', index: 1 })
+  await step($, 'wf')
+  // One in the cloud: not listed, and none of its requests is seen here.
+  await spawn($, 'cloud')
+  agents.push({ id: 'agent-1', taskStatus: 'completed' }, { id: 'agent-2', taskStatus: 'running' }, { id: 'agent-3', taskStatus: 'killed' })
+  const statuses = () => flockOf().runs.map(r => r.status)
+  await clock.advance(20_000)
+  expect(statuses()).toEqual(['running', 'running', 'running', 'running', 'running', 'running'])
+  // The engine's list names no workflow agent: agent-4, an ordinary one that worked here and is missing from it, is gone.
+  await clock.advance(15_000)
+  expect(statuses()).toEqual(['done', 'running', 'failed', 'failed', 'running', 'running'])
+  // Nor does a reload of the plugin end it.
+  await $.session.start({ source: 'startup', cwd: '/', surface: 'desktop', isInteractive: true } as never)
+  expect(statuses()[4]).toBe('running')
+  await complete($, 'wf', 'answer')
+  expect(statuses()[4]).toBe('done')
+})
+
+test('a new process closes the workflow agents of the one before', async ($, on) => {
+  const run = {
+    id: 'w', agentId: 'w', type: '', description: 'Old', model: 'claude-opus-5-5', status: 'running', startedAt: 1, contextTokens: 0,
+    contextMax: 1, tokens: 0, costUsd: 0, requests: 0, costume: 'pirat', epoch: 1, isWorkflow: true,
+  }
+  let isOld = true
+  on('state.get', { plugin: PLUGIN, key: 'flock' } as never, (_$, e, next) =>
+    isOld ? ({ value: { value: { runs: [run], deck: [], epoch: 1, planSig: '' }, version: 0 } } as never) : next(e),
+  )
+  on('state.set', { plugin: PLUGIN, key: 'flock' } as never, (_$, e, next) => {
+    isOld = false
+    return next(e)
+  })
+  await start($, on)
+  expect(flockOf().runs.map(r => r.status)).toEqual(['failed'])
+})
+
+test('a state error while an agent works leaves its request alone', async ($, on) => {
+  let isBroken = false
+  on('state.get', { plugin: PLUGIN, key: 'flock' } as never, (_$, e, next) => {
+    if (isBroken) return { deny: 'broken' } as never
+    return next(e)
+  })
+  await start($, on)
+  await spawn($, '1')
+  isBroken = true
+  const result = await step($, '1')
+  expect(result).toMatchObject({ stopReason: 'tool_use' })
+  expect(requests).toBe(1)
+  isBroken = false
+  expect(flockOf().runs[0]?.requests).toBe(0)
+})
+
+// The engine keeps the result of a hook that threw after `next`, so the test above passes without the try/catch too:
+// this one holds it.
+test('counting a step never throws', async () => {
+  let reads = 0
+  const broken = { state: { get: () => (reads++, Promise.reject(new Error('broken'))) } }
+  await expect(countStep(broken as never, 'agent-1', USAGE, USAGE.model)).resolves.toBe(undefined)
+  expect(reads).toBe(1)
+})
+
+for (const surface of SURFACES) {
+  test(`${surface}: with 12 agents the finished heading counts them all and the failed ones are shown`, async ($, on) => {
+    await start($, on)
+    for (let i = 1; i <= 12; i++) await spawn($, String(i), `Zadanie ${i}`)
+    for (const id of ['11', '12']) await complete($, id, 'error')
+    await complete($, '10', 'answer')
+    const ui = await mountPane($, surface)
+    expect(await labelOf(ui, 'flock-done')).toBe('▾ Zakończone · 3')
+    for (const name of [/Zadanie 11/, /Zadanie 12/]) {
+      const isShown =
+        surface === 'desktop'
+          ? (await ui.findAll({ type: 'Svg' })).some(el => name.test(String(el.props.alt)))
+          : (await ui.find({ type: 'Text', text: name })) !== undefined
+      expect(isShown).toBe(true)
+    }
+    await ui.unmount()
+  })
+}
 
 test('stepReports off: briefs stay as written', async ($, on) => {
   await start($, on)

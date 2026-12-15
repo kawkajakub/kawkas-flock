@@ -163,7 +163,7 @@ export const drawCostume = (
   return { costume, deck: left }
 }
 
-export type SpawnInfo = { id: string; agentId?: string; type: string; description: string; model: string; at: number }
+export type SpawnInfo = { id: string; agentId?: string; type: string; description: string; model: string; at: number; isWorkflow?: boolean }
 
 /** At most MAX_RUNS: the oldest finished runs go first, then the oldest of all. */
 const capRuns = (runs: Run[]): Run[] => {
@@ -230,6 +230,7 @@ export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: re
     requests: 0,
     costume: drawn.costume,
     epoch,
+    ...(info.isWorkflow ? { isWorkflow: true } : {}),
   }
   return { runs: capRuns([...runs, run]), deck: drawn.deck, epoch, planSig: sig }
 }
@@ -438,6 +439,8 @@ const pctOf = (r: Run): number | null => {
 
 const elapsed = (r: Run, at: number): number => (r.endedAt ?? Math.max(at, r.startedAt)) - r.startedAt
 
+const ctxPctOf = (r: Run): number => (r.contextMax > 0 ? Math.min(100, Math.max(0, Math.round((r.contextTokens / r.contextMax) * 100))) : 0)
+
 const metaOf = (r: Run, s: Strings): string => (r.effort ? `${modelName(r.model)} · ${effortWord(s, r.effort)}` : modelName(r.model))
 
 const runRow = (r: Run, s: Strings, at: number): RowView => ({
@@ -451,7 +454,7 @@ const runRow = (r: Run, s: Strings, at: number): RowView => ({
   pct: pctOf(r),
   steps: r.stepTotal ? `${r.stepDone ?? 0}/${r.stepTotal}` : '',
   note: r.stepNote ?? '',
-  ctxPct: r.contextMax > 0 ? Math.min(100, Math.max(0, Math.round((r.contextTokens / r.contextMax) * 100))) : 0,
+  ctxPct: ctxPctOf(r),
   tokens: fmtTokens(r.tokens),
   cost: '≈' + fmtCost(r.costUsd),
   time: fmtTime(elapsed(r, at)),
@@ -498,15 +501,16 @@ export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, 
       : []
   const planned = open.slice(Math.min(open.length, unmatched))
 
-  // Rows: running (oldest first), failed, done (latest first), planned.
+  // Rows: running (oldest first), failed, done (latest first), planned. When cutting, the latest failed
+  // ones stay first, up to half the rows, so neither the running agents nor the failed ones hide the others.
   const latest = (a: Run, b: Run) => (b.endedAt ?? 0) - (a.endedAt ?? 0)
-  const allRows: RowView[] = [
-    ...[...running].sort((a, b) => a.startedAt - b.startedAt).map(r => runRow(r, s, at)),
-    ...[...failed].sort(latest).map(r => runRow(r, s, at)),
-    ...[...done].sort(latest).map(r => runRow(r, s, at)),
-    ...planned.map(({ t, n }) => plannedRow(t, n, s)),
-  ]
-  const rows = allRows.slice(0, MAX_ROWS)
+  const runningRows = [...running].sort((a, b) => a.startedAt - b.startedAt).map(r => runRow(r, s, at))
+  const failedRows = [...failed].sort(latest).map(r => runRow(r, s, at))
+  const otherRows = [...[...done].sort(latest).map(r => runRow(r, s, at)), ...planned.map(({ t, n }) => plannedRow(t, n, s))]
+  const allRows: RowView[] = [...runningRows, ...failedRows, ...otherRows]
+  const half = MAX_ROWS / 2
+  const keptRows = new Set([...failedRows.slice(0, half), ...runningRows, ...failedRows.slice(half), ...otherRows].slice(0, MAX_ROWS))
+  const rows = allRows.filter(row => keptRows.has(row))
 
   // Birds and segments: visible runs in spawn order; when cutting, running ones stay first, then the latest.
   const keep = new Set<Run>()
@@ -555,6 +559,8 @@ export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, 
       hiddenRows: allRows.length - rows.length,
     },
     rows,
+    finished: done.length + failed.length,
+    ctxPct: visible.length ? Math.max(...(running.length ? running : visible).map(ctxPctOf)) : null,
   }
 }
 

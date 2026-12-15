@@ -12,8 +12,8 @@ English is a setting.
 
 **The pane "Stadko kawek"** (English: "Kawka's flock") at the side of the conversation. It opens by itself at the
 start of every session, saying "Na razie żadna kawka nie pracuje." (no agents yet) until the first agent starts
-(setting `openOnStart`), and again when a batch of agents starts. If you close it, it stays closed until the next
-batch of agents or the next session. The command `/kawki` shows or hides it, and `/kawki open` brings it forward.
+(setting `openOnStart`), and again when the first agent of a new plan starts. If you close it, it stays closed until a
+new plan or the next session. The command `/kawki` shows or hides it, and `/kawki open` brings it forward.
 
 At the top: the plan's title and three tiles, the estimated cost, the tokens and the time. Below, one row per agent:
 - the jackdaw in its costume and the agent's task,
@@ -22,13 +22,14 @@ At the top: the plan's title and three tiles, the estimated cost, the tokens and
 - context used, tokens, estimated cost and time,
 - the status,
 
-and the tasks of the plan not started yet, dimmed at the bottom. Above the prompt the flock draws nothing.
+and the tasks of the plan not started yet, dimmed at the bottom. The list shows at most 8 rows ("+N" at the top counts
+the rest); up to 4 failed agents always get their place before the others. Above the prompt the flock draws nothing.
 
 As in the savvy-progress agents pane, the rows lie over a dotted grid (light dots in the light theme, dark ones in
 the dark theme), and the pane folds:
 - **Zwiń / Rozwiń** (Collapse / Expand) under the header folds the whole pane into one line: the jackdaws, the total
   bar and the percentage; pressed again, the header and rows come back.
-- **▾ Zakończone · N** (Finished) above the finished agents folds them away (▸) or shows them again (▾); the running
+- **▾ Zakończone · N** (Finished; N counts all of them) above the finished agents folds them away (▸) or shows them again (▾); the running
   ones and the planned tasks stay.
 
 The bars in the pane are thin (5 px): the costume pattern at half its size, the tip at full size, centred on the bar
@@ -65,8 +66,9 @@ also after a reload or when the agent is resumed.
 
 ## Cost
 
-The cost is an estimate, shown as "≈$": token counts multiplied by a built-in table of list prices (as of 2026-10-10).
-It is not a bill.
+The cost is an estimate, shown as "≈$": token counts multiplied by a built-in table of API list prices (checked
+2026-12-10), with cache writes counted at the 1-hour rate. It is not a bill: on a subscription you do not pay this
+amount, it only shows what the same work would cost at API prices.
 
 Credit: the agent tracking and the price table are adapted from savvy-progress by johnnyvizz (MIT).
 
@@ -74,7 +76,7 @@ Credit: the agent tracking and the price table are adapted from savvy-progress b
 
 - **Kawka's Rules** and **savvy-progress**: the flock shows the plan reported to Kawka's Rules
   (`mcp__kawkas-rules__progress`) and to savvy-progress (its `progress` and `step` tools). Since it shows the same
-  thing, it keeps the savvy-progress agents pane closed while the flock pane has something to show (setting
+  thing, it keeps the savvy-progress agents pane closed, unless you open it yourself, for example with `/agents-info` (setting
   `hideOthers`). The bands of Kawka's Rules and savvy-progress above the prompt stay as they are.
 - **Without them**, the flock adds its own tools, `mcp__kawkas-flock__progress` and `mcp__kawkas-flock__step`
   (setting `ownTools`).
@@ -84,8 +86,8 @@ Credit: the agent tracking and the price table are adapted from savvy-progress b
 | Setting | Values (default first) | What it does |
 |---|---|---|
 | `language` | `pl`, `en` | Labels of the pane: Polish or English. |
-| `openOnStart` | `yes`, `no` | `yes`: open the pane at the start of every session (new or resumed), empty until agents work; if you close it, it stays closed until the next batch of agents or the next session. `no`: open it only when agents start, as before 0.4.0. |
-| `hideOthers` | `yes`, `no` | `yes`: keep the savvy-progress agents pane closed while the flock pane has agents or a plan to show, since it shows the same; `no`: leave it. The bands above the prompt are never hidden. |
+| `openOnStart` | `yes`, `no` | `yes`: open the pane at the start of every session (new or resumed), empty until agents work; if you close it, it stays closed until a new plan or the next session. `no`: open it only when agents start (the first of the session or of a new plan). |
+| `hideOthers` | `yes`, `no` | `yes`: keep the savvy-progress agents pane closed, since the flock pane shows the same; it opens only when you open it yourself (`/agents-info`). `no`: leave it. The bands above the prompt are never hidden. |
 | `ownTools` | `auto`, `always`, `never` | `auto`: add the flock's own progress and step tools only where kawkas-rules (progress) or savvy-progress (step) does not already provide one; `always`; `never`. |
 | `stepReports` | `off`, `all` | `off`: only agents that report their steps on their own fill their bar (as before, for example the /savvy-flow workers); `all`: every subagent is asked, in one line of its brief, to report its steps. |
 
@@ -115,6 +117,13 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.4.1 — closed by hand, the pane opens by itself again only for a new plan or in a new session, not for every batch
+  of agents. The savvy-progress agents pane stays closed also while the flock is idle, until you open it yourself
+  (`/agents-info`). An agent whose end was missed no longer works forever: every 30 seconds the flock checks which
+  agents are still there (a workflow's agents and those in the cloud are never marked as failed this way while the
+  session lasts). With more than 8 rows, up to 4 failed agents are shown before the working ones, and "Zakończone · N" and the context of the folded pane
+  count all agents. A fault in the flock no longer reaches an agent's request. The flock's tools say where the
+  progress shows (the side pane), and the README says what the cost means.
 - 0.4.0 — the pane opens at the start of every session, not only when the first agent starts (new setting
   `openOnStart`, default `yes`). Until an agent works it shows "Na razie żadna kawka nie pracuje." Closed by hand, it
   stays closed until the next batch of agents or the next session; a reload of the plugin does not reopen it.

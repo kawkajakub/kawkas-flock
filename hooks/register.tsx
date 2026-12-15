@@ -23,6 +23,7 @@ import {
   viewOf,
   withForeignSteps,
 } from './model'
+import type { Usage } from './model'
 
 // The engine side of the flock: state, hooks, the two tools, the `/kawki` command and the side pane. All logic lives
 // in model.ts (pure) and all drawing in draw.ts (pure); this module reads state, calls them, and writes state back.
@@ -32,13 +33,15 @@ const PANE = 'kawkas-flock'
 
 const flockAtom = atom({ plugin: 'kawkas-flock', key: 'flock' } as const, emptyFlock())
 const planAtom = atom({ plugin: 'kawkas-flock', key: 'plan' } as const, null)
-// `ui.dismissed` holds the batch (epoch) the pane last opened itself for, so it opens by itself once per batch;
-// `ui.isOpen` is unused since the flock moved from the band to the pane.
+// `ui.dismissed` holds the plan (its signature) the pane last opened for, NO_PLAN when there was none, '' before the
+// first opening of the session: a pane the person closed opens by itself again only for another plan. Session only (no
+// `lasts`). `ui.isOpen` is unused since the flock moved from the band to the pane.
+const NO_PLAN = '-'
 const uiAtom = atom({ plugin: 'kawkas-flock', key: 'ui' } as const, { isOpen: false, dismissed: '' })
 const nowAtom = atom({ plugin: 'kawkas-flock', key: 'now' } as const, 0)
 // The pane's folds (collapse/expand, finished rows folded), as savvy-progress's agents pane keeps them.
 const panelAtom = atom({ plugin: 'kawkas-flock', key: 'panel' } as const, { isCompact: false, isDoneCollapsed: false })
-// True once the pane opened itself at this process's start. Kept by the host for the session only (no `lasts`): a
+// True once this process's session start has run. Kept by the host for the session only (no `lasts`): a
 // reload or re-enable of the plugin, which runs `session.start` again, does not reopen a pane the person closed,
 // while the next process (a new or resumed session) starts from false.
 const startedAtom = atom({ plugin: 'kawkas-flock', key: 'started' } as const, false)
@@ -156,7 +159,7 @@ const isFinished = (row: RowView): boolean => row.state === 'done' || row.state 
 const PROGRESS_SPEC = {
   name: 'progress',
   description:
-    "Kawka's Flock: show the task plan's progress in the band above the prompt. Call it once you have split a request " +
+    "Kawka's Flock: show the task plan's progress in the side pane \"Stadko kawek\". Call it once you have split a request " +
     'into 2 or more tasks (title + tasks, each with its complexity level Z0-Z5), again with `done` each time a task is ' +
     'finished and accepted, and once at the end with finished: true. Fields left out keep their value; a new title starts ' +
     'a new plan. Main session only.',
@@ -186,7 +189,7 @@ const PROGRESS_SPEC = {
 const STEP_SPEC = {
   name: 'step',
   description:
-    "Kawka's Flock, for subagents: report progress on your own task to the band above the prompt. Right after reading " +
+    "Kawka's Flock, for subagents: report progress on your own task to the side pane \"Stadko kawek\". Right after reading " +
     'the brief, call it with `total` (your plan in 3-8 steps) and `done: 0`; call it again as each step finishes. ' +
     'Cheap and silent: it only draws a bar.',
   inputSchema: {
@@ -203,6 +206,9 @@ const STEP_SPEC = {
 
 type Settings = { lang: Lang; hideOthers: boolean; ownTools: 'auto' | 'always' | 'never'; stepReports: boolean; openOnStart: boolean }
 
+// True while /agents-info runs: savvy-progress's agents pane may open beside ours.
+let isAgentsInfo = false
+
 // Module scope is fine here: register sets it again on every (re)load.
 let cfg: Settings = { lang: 'pl', hideOthers: true, ownTools: 'auto', stepReports: false, openOnStart: true }
 const words = (): Words => WORDS[cfg.lang]
@@ -213,6 +219,9 @@ const owned = new Map<'progress' | 'step', string>()
 let toolsBusy: Promise<void> = Promise.resolve()
 // The 1 s clock: a second session.start re-arms it instead of adding another.
 let ticker: { cancel: () => void } | null = null
+// Ticks with a bird running since the last look for missed completions.
+const STALE_TICKS = 30
+let sinceStale = 0
 
 async function syncTools($: EngineInterface): Promise<void> {
   if (cfg.ownTools === 'never') return
@@ -242,11 +251,17 @@ async function isPaneOpen($: EngineInterface): Promise<boolean> {
 }
 
 // Writes `now` once a second: while the pane is open and a bird is running, and for a moment after a bird finished,
-// so the once-only cuckoo ends in the drawing and a later redraw does not play it again.
+// so the once-only cuckoo ends in the drawing and a later redraw does not play it again. While a bird runs it also
+// looks for missed completions, every STALE_TICKS.
 async function tick($: EngineInterface): Promise<void> {
   const flock = asFlock(await read($, flockAtom))
   const isRunning = flock.runs.some(r => r.status === 'running')
   const lastEnd = Math.max(0, ...flock.runs.map(r => fin(r.endedAt)))
+  sinceStale = isRunning ? sinceStale + 1 : 0
+  if (sinceStale >= STALE_TICKS) {
+    sinceStale = 0
+    await closeStale($, false).catch(() => undefined)
+  }
   if (!isRunning && !lastEnd) return
   const at = await $.clock.now()
   const isTail = lastEnd > 0 && at - lastEnd <= DONE_MS + 1000
@@ -254,19 +269,37 @@ async function tick($: EngineInterface): Promise<void> {
   await update($, nowAtom, () => at)
 }
 
+/** Counts one model request of a subagent. Never throws: on an error the pane misses one step, the agent's turn goes on. */
+export async function countStep($: EngineInterface, agentId: string, usage: Usage, model: string, effort?: string): Promise<void> {
+  try {
+    const flock = asFlock(await read($, flockAtom))
+    if (!flock.runs.some(r => r.agentId === agentId)) return
+    await update($, flockAtom, prev => stepped(asFlock(prev), agentId, usage, model, effort), { lasts: 'transcript' })
+  } catch {
+    // As said above.
+  }
+}
+
 const ALIVE: readonly string[] = ['pending', 'running', 'paused']
 
-// Runs left `running` whose `turn.complete` was missed (an earlier process, a reload): an agent the engine lists as
-// completed is done; one it lists as failed or killed, or no longer lists, is failed.
-async function closeStale($: EngineInterface): Promise<void> {
+// Runs left `running` whose `turn.complete` was missed (an earlier process, a reload, a stopped agent): an agent the
+// engine lists as completed is done; one it lists as failed or killed, or no longer lists, is failed. A workflow's
+// agents are never listed, nor is one in the cloud (no request of it is seen here), so such a one counts as failed
+// only when the process that ran it is gone (`isNewProcess`).
+async function closeStale($: EngineInterface, isNewProcess: boolean): Promise<void> {
   const flock = asFlock(await read($, flockAtom))
-  if (!flock.runs.some(r => r.status === 'running')) return
+  // Only the runs known before the list was asked for: one spawned meanwhile is not in it.
+  const ids = new Set(flock.runs.filter(r => r.status === 'running').map(r => r.id))
+  if (!ids.size) return
   const tasks = new Map((await $.agent.list()).map(a => [a.id, String(a.taskStatus)]))
   const at = await $.clock.now()
   const ended = (r: Run): RunStatus | null => {
     const task = tasks.get(r.agentId ?? r.id)
+    if (task === undefined && !isNewProcess && (r.isWorkflow === true || r.requests === 0)) return null
     return task !== undefined && ALIVE.includes(task) ? null : task === 'completed' ? 'done' : 'failed'
   }
+  // Nothing to close, nothing to write.
+  if (!flock.runs.some(r => ids.has(r.id) && ended(r))) return
   await update(
     $,
     flockAtom,
@@ -275,7 +308,7 @@ async function closeStale($: EngineInterface): Promise<void> {
       return {
         ...f,
         runs: f.runs.map((r): Run => {
-          const status = r.status === 'running' ? ended(r) : null
+          const status = r.status === 'running' && ids.has(r.id) ? ended(r) : null
           return status ? { ...r, status, endedAt: at } : r
         }),
       }
@@ -306,9 +339,15 @@ async function shownOf($: EngineInterface): Promise<Shown | null> {
   return view ? { view, at } : null
 }
 
-async function openPane($: EngineInterface): Promise<void> {
+// Before an opening: `now` is set, and the plan it opens for is remembered, so closing the pane afterwards holds.
+async function beforeOpen($: EngineInterface, planSig: string): Promise<void> {
+  await update($, uiAtom, prev => ({ ...asUi(prev), dismissed: planSig || NO_PLAN }))
   const at = await $.clock.now()
   await update($, nowAtom, () => at)
+}
+
+async function openPane($: EngineInterface): Promise<void> {
+  await beforeOpen($, planSigOf(await currentPlan($)))
   await $.ui.open({ id: PANE, title: words().pane })
 }
 
@@ -322,23 +361,20 @@ async function togglePane($: EngineInterface): Promise<boolean> {
   return true
 }
 
-// Opens the pane by itself once per batch: the first spawn of a batch opens it, later ones leave the person's choice.
+// Opens the pane by itself at a spawn: the first of the session, or the first of a plan it has not opened for yet.
+// Every other spawn leaves the person's choice.
 async function autoOpen($: EngineInterface): Promise<void> {
-  const key = String(asFlock(await read($, flockAtom)).epoch)
-  if (asUi(await read($, uiAtom)).dismissed === key) return
-  await update($, uiAtom, prev => ({ ...asUi(prev), dismissed: key }))
-  const at = await $.clock.now()
-  await update($, nowAtom, () => at)
+  const { planSig } = asFlock(await read($, flockAtom))
+  const { dismissed } = asUi(await read($, uiAtom))
+  if (dismissed !== '' && (planSig === '' || planSig === dismissed)) return
+  await beforeOpen($, planSig)
   void $.ui.open({ id: PANE, title: words().pane })
 }
 
-// Opens the pane once per process at the session's start (the setting openOnStart), on its empty state while no agent
-// works. Closed by the person, it stays closed until the next batch (autoOpen) or the next session.
+// Opens the pane at a process's session start (the setting openOnStart), on its empty state while no agent works.
+// Closed by the person, it stays closed until a new plan (autoOpen) or the next session.
 async function startOpen($: EngineInterface): Promise<void> {
-  if ((await read($, startedAtom)) === true) return
-  await update($, startedAtom, () => true)
-  const at = await $.clock.now()
-  await update($, nowAtom, () => at)
+  await beforeOpen($, planSigOf(await currentPlan($)))
   void $.ui.open({ id: PANE, title: words().pane }).catch(() => undefined)
 }
 
@@ -370,8 +406,11 @@ export const register: Register = (on, options) => {
     else $.clock.after(500, () => void ensureTools($))
     ticker?.cancel()
     ticker = $.clock.every(1000, () => void tick($).catch(() => undefined))
-    await closeStale($).catch(() => undefined)
-    if (cfg.openOnStart) await startOpen($).catch(() => undefined)
+    sinceStale = 0
+    const isReload = (await read($, startedAtom).catch(() => true)) === true
+    if (!isReload) await update($, startedAtom, () => true).catch(() => undefined)
+    await closeStale($, !isReload).catch(() => undefined)
+    if (cfg.openOnStart && !isReload) await startOpen($).catch(() => undefined)
     return started
   })
 
@@ -444,6 +483,7 @@ export const register: Register = (on, options) => {
             description: e.description,
             model: started.model,
             at,
+            isWorkflow: e.workflow !== undefined,
           },
           sig,
           rand,
@@ -454,16 +494,12 @@ export const register: Register = (on, options) => {
     return started
   }).catch(($, e, next) => next(e))
 
+  // No `.catch` here: one that calls `next(e)` would send the model request a second time.
   on('turn.step', async function* ($, e, next) {
     const result = yield* next(e)
-    const agentId = e.agentId
-    const usage = result.usage
-    if (!agentId || !usage) return result
-    const flock = asFlock(await read($, flockAtom))
-    if (!flock.runs.some(r => r.agentId === agentId)) return result
-    const model = usage.model || e.model
-    const effort = typeof e.effort === 'string' ? e.effort : undefined
-    await update($, flockAtom, prev => stepped(asFlock(prev), agentId, usage, model, effort), { lasts: 'transcript' })
+    const { agentId } = e
+    const { usage } = result
+    if (agentId && usage) await countStep($, agentId, usage, usage.model || e.model, typeof e.effort === 'string' ? e.effort : undefined)
     return result
   })
 
@@ -500,8 +536,8 @@ export const register: Register = (on, options) => {
     const { view, at } = shown
     const p = asPanel(await read($, panelAtom))
     const rows = view.rows.map(numbered)
-    // The model orders rows running, failed, done, planned: the finished ones are one block, folded as one.
-    const finished = rows.filter(isFinished)
+    // The model orders rows running, failed, done, planned: the finished ones are one block, folded as one. Their
+    // number is the whole batch's, also of rows the list had no room for.
     const shownRows = p.isDoneCollapsed ? rows.filter(row => !isFinished(row)) : rows
     const before = shownRows.filter(row => row.state === 'running')
     const after = shownRows.filter(row => row.state !== 'running')
@@ -517,7 +553,7 @@ export const register: Register = (on, options) => {
     const toggleDone = (
       <Button
         key="flock-done"
-        label={`${p.isDoneCollapsed ? '▸' : '▾'} ${w.finished} · ${finished.length}`}
+        label={`${p.isDoneCollapsed ? '▸' : '▾'} ${w.finished} · ${view.finished}`}
         plain
         onPress={() => update($, panelAtom, prev => ({ ...asPanel(prev), isDoneCollapsed: !asPanel(prev).isDoneCollapsed }))}
       />
@@ -525,10 +561,7 @@ export const register: Register = (on, options) => {
 
     // The folded pane's own line of numbers: the fullest context of the agents (running ones first), the tokens, the
     // time and the cost. A Text wraps, so at any width all of it shows.
-    const worked = rows.filter(row => row.state !== 'planned')
-    const pool = worked.some(row => row.state === 'running') ? worked.filter(row => row.state === 'running') : worked
-    const maxCtx = pool.length ? Math.max(...pool.map(row => fin(row.ctxPct))) : null
-    const compactInfo = [maxCtx === null ? '' : `${w.ctx} ${maxCtx}%`, view.header.tokens, view.header.time, view.header.cost].filter(Boolean).join(' · ')
+    const compactInfo = [view.ctxPct === null ? '' : `${w.ctx} ${view.ctxPct}%`, view.header.tokens, view.header.time, view.header.cost].filter(Boolean).join(' · ')
 
     // The terminal's element table is completed with an `Svg` that draws nothing: test the surface too.
     if (e.surface !== 'terminal' && 'Svg' in r) {
@@ -555,7 +588,7 @@ export const register: Register = (on, options) => {
           alt={clipAlt(`${row.costumeName}: ${row.title}`)}
         />
       )
-      const lines = 1 + (finished.length > 0 ? 1 : 0)
+      const lines = 1 + (view.finished > 0 ? 1 : 0)
       // The drawings scale down in a pane narrower than W but the button lines do not: they count half again.
       const gridH = PANE_HEAD_H + Math.round(lines * TEXT_LINE_H * 1.5) + shownRows.reduce((sum, row) => sum + (row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H), 0)
       return (
@@ -572,7 +605,7 @@ export const register: Register = (on, options) => {
             />
             {toggleCompact}
             {before.map(rowSvg)}
-            {finished.length > 0 && toggleDone}
+            {view.finished > 0 && toggleDone}
             {after.map(rowSvg)}
           </Box>
         </Box>
@@ -651,7 +684,7 @@ export const register: Register = (on, options) => {
         {head}
         {totals}
         {before.map(textRow)}
-        {finished.length > 0 && (
+        {view.finished > 0 && (
           <Box key="flock-done-head" marginTop={1}>
             {toggleDone}
           </Box>
@@ -661,10 +694,21 @@ export const register: Register = (on, options) => {
     )
   })
 
-  // savvy-progress opens its agents pane by itself (`void $.ui.open`): while the flock pane has something to show it
-  // shows the same, so that one stays shut. An idle flock leaves it alone, so /agents-info still opens it.
+  // savvy-progress opens its agents pane by itself (`void $.ui.open`), at a session's start too: the flock pane shows
+  // the same, so that one stays shut, unless the person asks for it. The engine marks an opening a person caused
+  // (`isByPerson`: a button, a command typed at this machine), wherever savvy-progress stands in the chain; the flag
+  // covers an /agents-info without that mark, when savvy-progress stands beneath the flock.
+  on('command.run', { command: 'agents-info' }, async ($, e, next) => {
+    isAgentsInfo = true
+    try {
+      return await next(e)
+    } finally {
+      isAgentsInfo = false
+    }
+  })
+
   on('ui.open', { id: SAVVY_PANE }, async ($, e, next) => {
-    if (!hideOthers || !(await shownOf($))) return next(e)
+    if (!hideOthers || isAgentsInfo || next.origin.isByPerson) return next(e)
     return { value: { isPlaced: false as const, reason: 'kawkas-flock: the agents are shown in the flock pane' } }
   }).catch(($, e, next) => next(e))
 }
