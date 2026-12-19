@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
-import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
+import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView, TimeBar, TimelineView } from '../types'
 import { COSTUME_KEYS } from './keys'
 import { COSTUME_COLOR } from './costumes'
-import { GRID_STEP, GRID_TILE, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, paneStats, rowSvg } from './draw'
+import { GRID_STEP, GRID_TILE, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, headerSvg, lineSvg, paneHeaderSvg, paneRowSvg, paneStats, rowSvg, timelineHeight, timelineSvg } from './draw'
 
 const AT = 1_000_000
 const STATES: readonly BirdState[] = ['running', 'done', 'failed', 'planned']
@@ -307,4 +307,55 @@ test('pane: bad input still draws, escaped', () => {
   const r = paneRowSvg({ ...row('kucharz', 'running'), title: '<b>"x"</b>', costume: 'nope' } as unknown as RowView, -5, NaN, WORDS)
   clean(r)
   expect(r).not.toContain('<b>')
+})
+
+// ---- the timeline
+
+const bar = (costume: CostumeKey, state: RunStatus, rounds: [number, number][], over: Partial<TimeBar> = {}): TimeBar => ({
+  key: costume, costume, state, costumeName: 'Maszynista', title: 'Szukam źródeł do odcinka', isCut: false,
+  rounds: rounds.map(([from, to]) => ({ from, to })), ...over,
+})
+const axis = (bars: TimeBar[], span = 100_000, hidden = 0): TimelineView => ({ bars, span, hidden })
+/** The bars' rects: left and right edge (their rims, 1 px out on each side). */
+const rims = (s: string) => [...s.matchAll(/class="rim" x="(\d+)" y="\d+" width="(\d+)"/g)].map(m => [Number(m[1]), Number(m[1]) + Number(m[2])] as const)
+
+test('timeline: every costume in every state draws clean, of the told height, and nothing moves', () => {
+  for (const w of [160, 320, 600, 900, 1200]) for (const st of ['running', 'done', 'failed'] as const) {
+    const s = timelineSvg(axis(COSTUME_KEYS.slice(0, 8).map((k, i) => bar(k, st, [[i * 9000, 100_000]])), 100_000, 2), w)
+    clean(s)
+    expect(s).toContain(`height="${timelineHeight(8)}"`)
+    expect(s).toContain('>+2<')
+    expect(s.includes('animation')).toBe(false)
+    expect(s.length).toBeLessThanOrEqual(40_000)
+  }
+})
+
+test('timeline: bars stay inside, a very short one is still seen, a break is dashed', () => {
+  for (const w of [160, 320, 900]) {
+    const s = timelineSvg(axis([bar('pirat', 'done', [[0, 1]]), bar('masz', 'done', [[100_000, 100_000]]), bar('astro', 'running', [[0, 30_000], [70_000, 100_000]])]), w)
+    const all = rims(s)
+    expect(all).toHaveLength(4)
+    for (const [a, b] of all) {
+      expect(b - a).toBeGreaterThanOrEqual(6)
+      expect(b).toBeLessThanOrEqual(w - 14)
+    }
+    expect((s.match(/stroke-dasharray="2 2"/g) ?? []).length).toBe(1)
+  }
+})
+
+test('timeline: a failed bar is grey, cracked and crossed, an earlier start has its arrow', () => {
+  const ok = timelineSvg(axis([bar('pirat', 'done', [[0, 100_000]])]), 320)
+  const bad = timelineSvg(axis([bar('pirat', 'failed', [[0, 100_000]], { isCut: true })]), 320)
+  expect(ok.includes('class="gray"') || ok.includes('class="cut"') || ok.includes('#D0453F')).toBe(false)
+  for (const t of ['class="gray"', 'class="cut"', '#D0453F', 'v7l-4 -3.5z']) expect(bad).toContain(t)
+})
+
+test('timeline: the task is named only where there is room; odd input still draws, escaped', () => {
+  const one = axis([bar('pirat', 'running', [[0, 50_000]], { title: '<b>&' })])
+  expect(timelineSvg(one, 320)).not.toContain('&lt;b&gt;')
+  const wide = timelineSvg(one, 900)
+  clean(wide)
+  expect(wide).toContain('&lt;b&gt;&amp;')
+  for (const junk of [{}, null, { bars: [null, { rounds: [null, 'x'] }, { rounds: 5, costume: 'nope' }], span: NaN, hidden: 'x' }])
+    for (const w of [NaN, 160, 900]) clean(timelineSvg(junk as unknown as TimelineView, w))
 })

@@ -5,12 +5,15 @@ import type {
   FlockView,
   Lang,
   OwnPlan,
+  Pause,
   PlanTask,
   PlanView,
   RowView,
   Run,
   RunStatus,
   SegmentView,
+  TimeBar,
+  TimelineView,
   Ui,
 } from '../types'
 import { COSTUME_KEYS } from './keys'
@@ -28,6 +31,9 @@ export const MAX_TITLE = 120
 // Bounds on what a step report or a foreign state may make us draw or walk through.
 const MAX_STEPS = 1000
 const MAX_FOREIGN = 200
+const MAX_PAUSES = 20
+/** The timeline's shortest axis: two agents started a moment ago do not fill it at once. */
+const MIN_SPAN = 15_000
 const LEVELS: readonly string[] = ['Z0', 'Z1', 'Z2', 'Z3', 'Z4', 'Z5']
 
 // ---- small helpers for untrusted input
@@ -175,10 +181,20 @@ const capRuns = (runs: Run[]): Run[] => {
   return list
 }
 
+/** The breaks of a run that works again at `at`. Work that began before the recorded end means it never stopped: no break. */
+const pausesAt = (r: Run, at: number): Pause[] | undefined => {
+  if (r.status === 'running' || r.endedAt === undefined || !(at > r.endedAt)) return r.pauses
+  const all = [...(r.pauses ?? []), { from: r.endedAt, to: at }]
+  if (all.length <= MAX_PAUSES) return all
+  // Too many: the shortest one is the least loss.
+  const least = all.reduce((a, b) => (b.to - b.from < a.to - a.from ? b : a))
+  return all.filter(p => p !== least)
+}
+
 /**
  * A subagent started. A new batch (epoch) begins when the plan's signature changed, or when there is no plan
  * and nothing is running; finished runs of older batches are then dropped. A spawn whose id is known (a resumed
- * agent) keeps its run and costume and runs again.
+ * agent) keeps its run and costume and runs again, the break noted.
  */
 export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: readonly number[]): Flock => {
   const id = str(info.id, 200)
@@ -189,12 +205,14 @@ export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: re
   const runs = isNewEpoch ? flock.runs.filter(r => r.status === 'running' || r.id === id) : flock.runs
   const model = str(info.model) || 'unknown'
   const at = num(info.at)
+  const epochAt = isNewEpoch ? at : flock.epochAt
 
   const resumed = runs.find(r => r.id === id)
   if (resumed) {
     return {
       ...flock,
       epoch,
+      epochAt,
       planSig: sig,
       runs: runs.map(r =>
         r.id !== id
@@ -206,6 +224,7 @@ export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: re
               contextMax: windowOf(model),
               status: 'running',
               endedAt: undefined,
+              pauses: pausesAt(r, at),
               epoch,
             },
       ),
@@ -232,7 +251,7 @@ export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: re
     epoch,
     ...(info.isWorkflow ? { isWorkflow: true } : {}),
   }
-  return { runs: capRuns([...runs, run]), deck: drawn.deck, epoch, planSig: sig }
+  return { runs: capRuns([...runs, run]), deck: drawn.deck, epoch, epochAt, planSig: sig }
 }
 
 const sumTokens = (u: Usage): number =>
@@ -245,8 +264,11 @@ const cleanUsage = (u: Usage): Usage => ({
   cache_creation_input_tokens: Math.max(0, num(u?.cache_creation_input_tokens)),
 })
 
-/** One model request of a subagent (savvy-progress's `turn.step`): live context, tokens add up, cost adds up. */
-export const stepped = (flock: Flock, agentId: string, usage: Usage, model: string, effort?: string): Flock => {
+/**
+ * One model request of a subagent (savvy-progress's `turn.step`): live context, tokens add up, cost adds up.
+ * `at` is when the request began: an agent resumed by a message starts no new spawn, so its break ends there.
+ */
+export const stepped = (flock: Flock, agentId: string, usage: Usage, model: string, effort?: string, at?: number): Flock => {
   if (!agentId || !flock.runs.some(r => r.agentId === agentId)) return flock
   const u = cleanUsage(usage)
   return {
@@ -261,6 +283,7 @@ export const stepped = (flock: Flock, agentId: string, usage: Usage, model: stri
         ...(e ? { effort: e } : {}),
         status: 'running',
         endedAt: undefined,
+        pauses: pausesAt(r, num(at)),
         contextTokens: sumTokens(u),
         contextMax: windowOf(m),
         tokens: r.tokens + sumTokens(u),
@@ -478,6 +501,53 @@ const plannedRow = (t: PlanTask, n: number, s: Strings): RowView => ({
   statusWord: s.status.planned,
 })
 
+/**
+ * The batch's agents on one axis, from its start to now (or to the last end). `shown` are the runs the list has room
+ * for. What an agent did before the batch began is left out: an agent carried over from an older one starts at 0.
+ */
+const timelineOf = (flock: Flock, visible: readonly Run[], shown: ReadonlySet<string>, s: Strings, at: number): TimelineView | null => {
+  if (visible.length < 2) return null
+  const current = visible.filter(r => r.epoch === flock.epoch)
+  const start = flock.epochAt ?? Math.min(...(current.length ? current : visible).map(r => r.startedAt))
+  const endOf = (r: Run): number => Math.max(r.startedAt, r.endedAt ?? at)
+  const bars = visible
+    .filter(r => shown.has(r.id))
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .map((r): TimeBar => {
+      const all: Pause[] = []
+      let from = r.startedAt
+      for (const p of r.pauses ?? []) {
+        all.push({ from, to: Math.max(from, p.from) })
+        from = Math.max(from, p.to)
+      }
+      all.push({ from, to: Math.max(from, endOf(r)) })
+      const rounds = all.filter((x, i) => x.to > start || i === all.length - 1)
+      return {
+        key: r.id,
+        costume: r.costume,
+        state: r.status,
+        costumeName: s.costume[r.costume] ?? r.costume,
+        title: r.description,
+        rounds: rounds.map(x => ({ from: Math.max(0, x.from - start), to: Math.max(0, x.to - start) })),
+        isCut: (rounds[0]?.from ?? start) < start,
+      }
+    })
+  return { bars, span: Math.max(MIN_SPAN, ...visible.map(r => endOf(r) - start)), hidden: visible.length - bars.length }
+}
+
+const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400]
+
+/** Round marks from 0 up to `span` ms, at most `max` of them after 0; the last one's label carries the unit. */
+export const ticksOf = (span: number, max: number): { at: number; label: string }[] => {
+  const sec = Math.max(1, num(span) / 1000)
+  const most = Math.max(1, Math.floor(num(max)))
+  let step = TICK_STEPS.find(x => sec / x < most + 1) ?? 86_400
+  while (sec / step >= most + 1) step *= 2
+  const [unit, word] = step < 60 ? [1, 's'] : step < 3600 ? [60, 'min'] : [3600, 'h']
+  const n = Math.floor(sec / step)
+  return Array.from({ length: n + 1 }, (_, i) => ({ at: i * step * 1000, label: `${(i * step) / unit}${i === n ? ` ${word}` : ''}` }))
+}
+
 /** Everything the band draws, or null when there is no plan and no visible run. */
 export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, lang: Lang): FlockView | null => {
   const s = stringsOf(lang)
@@ -559,6 +629,7 @@ export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, 
       hiddenRows: allRows.length - rows.length,
     },
     rows,
+    timeline: timelineOf(flock, visible, new Set(rows.map(row => row.key)), s, at),
     finished: done.length + failed.length,
     ctxPct: visible.length ? Math.max(...(running.length ? running : visible).map(ctxPctOf)) : null,
   }
@@ -571,6 +642,20 @@ export const barText = (pct: number | null, width: number): string => {
   const w = Math.max(1, Math.min(200, Math.round(num(width))))
   const filled = pct === null || !isNum(pct) ? 0 : Math.round(Math.max(0, Math.min(1, pct)) * w)
   return '█'.repeat(filled) + '░'.repeat(w - filled)
+}
+
+/** A terminal timeline bar of `width` cells: '█' at work ('▒' when it failed), '·' a break, blank before and after. */
+export const spanText = (bar: TimeBar, span: number, width: number): string => {
+  const w = Math.max(1, Math.min(200, Math.round(num(width))))
+  const cells = Array.from({ length: w }, () => ' ')
+  const cellOf = (ms: number) => Math.max(0, Math.min(w, Math.round((ms / Math.max(1, span)) * w)))
+  const first = Math.min(w - 1, cellOf(bar.rounds[0]?.from ?? 0))
+  cells.fill('·', first, cellOf(bar.rounds[bar.rounds.length - 1]?.to ?? 0))
+  for (const { from, to } of bar.rounds) {
+    const a = Math.min(w - 1, cellOf(from))
+    cells.fill(bar.state === 'failed' ? '▒' : '█', a, Math.max(a + 1, cellOf(to)))
+  }
+  return cells.join('')
 }
 
 /** One paragraph for the end of a subagent's brief: how to report steps with `tool`. */

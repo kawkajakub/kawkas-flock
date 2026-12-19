@@ -8,6 +8,9 @@ export type Lang = 'pl' | 'en'
 export type RunStatus = 'running' | 'done' | 'failed'
 export type BirdState = RunStatus | 'planned'
 
+/** When a run stood finished before it was resumed, ms. */
+export type Pause = { from: number; to: number }
+
 /** One subagent run, tracked from agent.spawn, turn.step and turn.complete. */
 export type Run = {
   /** agentId, or the Agent call's tool_use_id when the spawn gave none. */
@@ -21,6 +24,8 @@ export type Run = {
   status: RunStatus
   startedAt: number
   endedAt?: number
+  /** Breaks between its rounds, oldest first: from the end of one to the resumption. Absent in state written before 0.5.0. */
+  pauses?: Pause[]
   contextTokens: number
   contextMax: number
   tokens: number
@@ -45,6 +50,8 @@ export type Flock = {
   /** Costumes left in the current cycle, next one first. Empty = shuffle a new cycle of 12 at the next draw. */
   deck: CostumeKey[]
   epoch: number
+  /** When the current epoch's first agent started: 0 of the timeline. Absent in state written before 0.5.0. */
+  epochAt?: number
   /** Signature of the plan the current epoch belongs to ('' = none). */
   planSig: string
 }
@@ -64,6 +71,8 @@ export type Panel = {
   isCompact: boolean
   /** The finished (done and failed) rows folded away under their heading. */
   isDoneCollapsed: boolean
+  /** The timeline folded away under its heading. */
+  isTimelineCollapsed: boolean
 }
 
 // ---- view models: model.ts builds them, draw.ts (desktop SVG) and register.tsx (terminal text) draw them.
@@ -127,6 +136,28 @@ export type HeaderView = {
   hiddenRows: number
 }
 
+/** One agent on the timeline. Times are ms from the start of the batch. */
+export type TimeBar = {
+  key: string
+  costume: CostumeKey
+  state: RunStatus
+  costumeName: string
+  title: string
+  /** When it worked, oldest first, never empty: more than one round when it was resumed. */
+  rounds: Pause[]
+  /** It was already working when the batch began. */
+  isCut: boolean
+}
+
+export type TimelineView = {
+  /** The same runs as the list shows, in order of start. */
+  bars: TimeBar[]
+  /** The length of the axis, ms. */
+  span: number
+  /** Agents left out because the list is full. */
+  hidden: number
+}
+
 export type FlockView = {
   /** Changes when the batch or the plan changes: what the close button hides. */
   sig: string
@@ -134,6 +165,8 @@ export type FlockView = {
   header: HeaderView
   /** At most MAX_ROWS rows; when cutting, the latest failed ones stay first, up to half the rows. */
   rows: RowView[]
+  /** Null until two agents have started. */
+  timeline: TimelineView | null
   /** All finished (done and failed) runs of the batch, also those cut from `rows`. */
   finished: number
   /** The fullest context, 0..100, of all running agents (of all agents when none runs); null without agents. */

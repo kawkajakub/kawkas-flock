@@ -573,6 +573,69 @@ test('counting a step never throws', async () => {
 })
 
 for (const surface of SURFACES) {
+  test(`${surface}: the timeline shows from two agents on, folds and unfolds, and is not in the collapsed pane`, async ($, on) => {
+    await start($, on)
+    await spawn($, '1')
+    let ui = await mountPane($, surface)
+    expect(await labelOf(ui, 'flock-timeline-fold')).toBeUndefined()
+    await ui.unmount()
+    await spawn($, '2')
+    ui = await mountPane($, surface)
+    const isShown = async () =>
+      surface === 'desktop'
+        ? (await ui.findAll({ type: 'Svg' })).some(el => String(el.props.alt) === 'Oś czasu: 2, 0:15')
+        : (await ui.find({ type: 'Text', text: /^● .*█/ })) !== undefined
+    expect(await labelOf(ui, 'flock-timeline-fold')).toBe('▾ Oś czasu')
+    expect(await isShown()).toBe(true)
+    await ui.press({ key: 'flock-timeline-fold' })
+    expect(written.get('panel')?.value).toEqual({ isCompact: false, isDoneCollapsed: false, isTimelineCollapsed: true })
+    expect(await labelOf(ui, 'flock-timeline-fold')).toBe('▸ Oś czasu')
+    expect(await isShown()).toBe(false)
+    await ui.press({ key: 'flock-timeline-fold' })
+    expect(await isShown()).toBe(true)
+    await ui.press({ key: 'flock-compact' })
+    expect(await labelOf(ui, 'flock-timeline-fold')).toBeUndefined()
+    expect(await isShown()).toBe(false)
+    await ui.unmount()
+  })
+}
+
+test('language en: the timeline is called Timeline', { options: { language: 'en' } }, async ($, on) => {
+  await start($, on)
+  await spawn($, '1')
+  await spawn($, '2')
+  const ui = await mountPane($, 'desktop')
+  expect(await labelOf(ui, 'flock-timeline-fold')).toBe('▾ Timeline')
+  await ui.unmount()
+})
+
+test('an agent resumed by a message keeps the break between its rounds', async ($, on) => {
+  const { clock } = await start($, on)
+  await spawn($, '1')
+  await clock.advance(5000)
+  await complete($, '1', 'answer')
+  const end = flockOf().runs[0]?.endedAt ?? 0
+  await clock.advance(60_000)
+  await step($, '1')
+  expect(flockOf().runs[0]).toMatchObject({ status: 'running', pauses: [{ from: end, to: end + 60_000 }] })
+})
+
+test('a flock and folds saved by an older version, or damaged, still load', async ($, on) => {
+  const run = (id: string, over: object) => ({
+    id, agentId: id, type: '', description: id, model: 'claude-opus-5-5', status: 'done', startedAt: T0 - 60_000, endedAt: T0 - 30_000, contextTokens: 0,
+    contextMax: 1, tokens: 0, costUsd: 0, requests: 1, costume: 'pirat', epoch: 1, ...over,
+  })
+  const runs = [run('a', {}), run('b', { pauses: [null, { from: 'x' }] }), run('c', { pauses: 7 })]
+  on('state.get', { plugin: PLUGIN, key: 'flock' } as never, () => ({ value: { value: { runs, deck: [], epoch: 1, planSig: '' }, version: 1 } }) as never)
+  on('state.get', { plugin: PLUGIN, key: 'panel' } as never, () => ({ value: { value: { isCompact: false, isDoneCollapsed: true }, version: 1 } }) as never)
+  await start($, on)
+  const ui = await mountPane($, 'desktop')
+  expect(await labelOf(ui, 'flock-timeline-fold')).toBe('▾ Oś czasu')
+  expect((await ui.findAll({ type: 'Svg' })).some(el => String(el.props.alt) === 'Oś czasu: 3, 0:30')).toBe(true)
+  await ui.unmount()
+})
+
+for (const surface of SURFACES) {
   test(`${surface}: with 12 agents the finished heading counts them all and the failed ones are shown`, async ($, on) => {
     await start($, on)
     for (let i = 1; i <= 12; i++) await spawn($, String(i), `Zadanie ${i}`)

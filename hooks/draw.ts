@@ -1,9 +1,10 @@
 // SVG drawing for the desktop band: the collapsed line, one list row, the list header. Pure: every function
 // returns a complete, standalone SVG string (own <style> and <defs>, no script, no external reference). Time comes
 // in as `at`; it only sets animation delays (phase lock), so a re-created SVG continues where the old one was.
-import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView } from '../types'
+import type { BirdState, BirdView, CostumeKey, HeaderView, LineView, RowView, RunStatus, SegmentView, TimeBar, TimelineView } from '../types'
 import { BASE, BP, FAILTILE, YEL, addRuns, costumeOf, inkSvg, runs } from './costumes'
 import type { BarGeo, Costume, Ink } from './costumes'
+import { ticksOf } from './model'
 
 export const LINE_H = 40
 export const ROW_H = 38
@@ -134,13 +135,13 @@ const phase = (at: number, ms: number, off = 0): number => mod(Math.round(mod(at
 const FONT = 'text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}'
 const LIGHT: Readonly<Record<string, string>> = {
   t: 'fill:#1f1f1f', s: 'fill:#6b6a66', m: 'fill:#9a9a96', ln: 'stroke:#E6E3DA', card: 'fill:#FFFFFF;stroke:#E6E3DA', tile: 'fill:#F0EEE6',
-  dash: 'stroke:#9a9a96;fill:none', trk: 'fill:url(#trkL)',
+  dash: 'stroke:#9a9a96;fill:none', trk: 'fill:url(#trkL)', rim: 'fill:#AFACA2', cut: 'stroke:#FAF9F5;stroke-width:4;fill:none',
   // the sleeping (planned) jackdaw: a soft grey bird on a pale tile, closed eye, muted beak
   zbk: 'fill:#9E9C95', zbg: 'fill:#CBC9C1', zby: 'fill:#E2B07F', zbz: 'fill:#A3A19A', zbt: 'fill:#F1EFE8;stroke:#C3C1B9',
 }
 const DARK: Readonly<Record<string, string>> = {
   t: 'fill:#ECECEC', s: 'fill:#A3A29D', m: 'fill:#77756F', ln: 'stroke:#34332F', card: 'fill:#262624;stroke:#34332F', tile: 'fill:#2A2926',
-  dash: 'stroke:#77756F;fill:none', trk: 'fill:url(#trkD)',
+  dash: 'stroke:#77756F;fill:none', trk: 'fill:url(#trkD)', rim: 'fill:#5A5852', cut: 'stroke:#141413;stroke-width:4;fill:none',
   zbk: 'fill:#C4C1B8', zbg: 'fill:#8F8D86', zby: 'fill:#C99566', zbz: 'fill:#A9A7A0', zbt: 'fill:#302F2C;stroke:#6A6862',
 }
 /** The sleeping jackdaw's colours, added to a drawing's style when one is in it. */
@@ -645,4 +646,99 @@ export function paneRowSvg(row: RowView, width: number, at: number, labels: Pane
   b += statusMark(cx, W - 8, 14, state, color)
   b += `<line class="ln" x1="0" y1="${PANE_ROW_H - 0.5}" x2="${W}" y2="${PANE_ROW_H - 0.5}"/>`
   return svg(W, PANE_ROW_H, cx, ['t', 's', 'm', 'ln', 'dash', 'trk'], b)
+}
+
+// ---- the timeline: one axis for the batch, one bar per agent ----
+
+/** Its bars: the pane's 1 px pattern cells, a little taller than a progress bar, with no track and no tip. */
+const TIME_GEO: Geo = { u: 1, cu: 1, h: 8 }
+
+export const TIME_ROW_H = 24
+const TIME_AXIS_H = 20
+const TIME_FOOT = 8
+/** The shortest bar drawn: an agent of a moment still shows. */
+const MIN_BAR = 4
+/** Room right of the axis for the mark at a bar's end. */
+const MARK_W = 16
+
+export const timelineHeight = (bars: number): number => TIME_AXIS_H + Math.max(0, Math.round(fin(bars, 0))) * TIME_ROW_H + TIME_FOOT
+
+/** The jackdaw's head and hat on a 24 x 20 px tile, never moving; a failed one hangs upside down on grey, as in its row. */
+const head = (cx: Ctx, x: number, y: number, c: Costume | null, state: RunStatus): string => {
+  const isFailed = state === 'failed'
+  const b = bird(cx, c, isFailed ? 'fail' : 'still')
+  return `<g transform="translate(${x},${y})"><rect width="24" height="20" fill="${isFailed ? FAILTILE : YEL}"/>` +
+    `<svg width="24" height="20" viewBox="1 0 12 10" shape-rendering="crispEdges">${isFailed ? `<g transform="translate(0,10) scale(1,-1)">${b}</g>` : b}</svg></g>`
+}
+
+/** How an agent ended, or that it works, without the pulse a row's mark has. */
+const endMark = (x: number, y: number, st: RunStatus, color: string): string =>
+  st === 'running'
+    ? `<circle cx="${x}" cy="${y}" r="3" fill="${color}"/>`
+    : st === 'done'
+      ? `<path d="M${x - 4} ${y}l3 3 5-6" fill="none" stroke="${GREEN}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`
+      : `<path d="M${x - 3} ${y - 3}l6 6M${x + 3} ${y - 3}l-6 6" stroke="${RED}" stroke-width="1.8" stroke-linecap="round"/>`
+
+/**
+ * Who worked when: each agent's rounds in its costume pattern, a dashed line over a break. The bar's end says how it
+ * went, not by colour alone: a check, a cross (the bar grey and cracked), or a dot where it works now. Nothing moves.
+ */
+export function timelineSvg(view: TimelineView, width: number): string {
+  const V = obj(view)
+  const W = dim(width, 160)
+  const bars = list<TimeBar>(V.bars).map(obj)
+  const span = Math.max(1, fin(V.span, 1))
+  const hidden = Math.max(0, Math.round(fin(V.hidden, 0)))
+  const H = timelineHeight(bars.length)
+  const cx = ctx(0, false)
+
+  // The label column: the head; then the costume's name; in a wide pane the task too.
+  const names = bars.map(b => str(b.costumeName))
+  const nameW = W < 260 ? 0 : Math.max(0, ...names.map(n => textWidth(n, 11) * SAFE))
+  const titleW = W < 520 ? 0 : clamp(Math.round(W * 0.24), 100, 240)
+  const x0 = Math.round(24 + (nameW ? 8 + nameW : 0) + (titleW ? 8 + titleW : 0) + 10)
+  const plotW = W - MARK_W - x0
+  const xOf = (ms: unknown) => Math.round(clamp(fin(ms, 0) / span, 0, 1) * plotW)
+
+  let b = hidden > 0 ? `<text class="s" x="0" y="13" font-size="11">+${hidden}</text>` : ''
+  for (const t of ticksOf(span, clamp(Math.floor(plotW / 64), 2, 6))) {
+    const x = x0 + xOf(t.at)
+    // Centred on its number; the unit follows it, unless the edge is near.
+    const numW = textWidth(t.label.split(' ')[0] ?? '', 10.5)
+    const tx = Math.round(Math.min(x - numW / 2, W - textWidth(t.label, 10.5) * SAFE) * 2) / 2
+    b += `<path class="ln" d="M${x + 0.5} ${TIME_AXIS_H - 2}V${H - TIME_FOOT + 2}"/><text class="s" x="${tx}" y="13" font-size="10.5">${t.label}</text>`
+  }
+
+  bars.forEach((o, i) => {
+    const y = TIME_AXIS_H + i * TIME_ROW_H
+    const state = runStatus(o.state)
+    const c = costumeOf(o.costume)
+    const color = c ? c.color : SLEEP
+    b += head(cx, 0, y + 2, c, state)
+    if (nameW) b += `<text x="32" y="${y + 16}" font-size="11" font-weight="600" fill="${color}">${esc(names[i] ?? '')}</text>`
+    if (titleW) b += `<text class="s" x="${Math.round(40 + nameW)}" y="${y + 16}" font-size="11">${esc(fitText(str(o.title), 11, titleW / SAFE))}</text>`
+
+    const by = y + Math.round((TIME_ROW_H - TIME_GEO.h) / 2)
+    const mid = by + TIME_GEO.h / 2
+    let end = -1
+    let body = ''
+    for (const r of list<unknown>(o.rounds).map(obj)) {
+      const a = Math.min(xOf(r.from), plotW - MIN_BAR)
+      const w = Math.max(MIN_BAR, xOf(r.to) - a)
+      if (end >= 0 && a > end) body += `<path class="dash" d="M${x0 + end} ${mid}H${x0 + a}" stroke-dasharray="2 2"/>`
+      body += `<rect class="rim" x="${x0 + a - 1}" y="${by - 1}" width="${w + 2}" height="${TIME_GEO.h + 2}"/>`
+      if (c) body += `<g transform="translate(${x0 + a},${by})"${state === 'failed' ? ' class="gray"' : ''} shape-rendering="crispEdges">${fill(cx, o.costume as CostumeKey, c, w, false, TIME_GEO)}</g>`
+      if (state === 'failed' && w >= 20) {
+        const k = x0 + a + Math.round(w * 0.6)
+        body += `<path class="cut" d="M${k + 2} ${by - 2}l-4 5 4 3-4 5"/><path d="M${k + 2} ${by - 2}l-4 5 4 3-4 5" stroke="${RED}" stroke-width="1.4" fill="none" stroke-linejoin="round"/>`
+      }
+      end = a + w
+    }
+    b += body
+    if (state === 'failed') cx.used.add('gray')
+    // It came from before the batch: an arrow at the axis's start.
+    if (o.isCut === true) b += `<path class="s" d="M${x0 - 3} ${mid - 3.5}v7l-4 -3.5z"/>`
+    b += endMark(x0 + Math.max(0, end) + 9, mid, state, color)
+  })
+  return svg(W, H, cx, ['t', 's', 'ln', 'dash', 'rim', 'cut'], b)
 }

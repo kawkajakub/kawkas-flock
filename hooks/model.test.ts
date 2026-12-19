@@ -22,9 +22,11 @@ import {
   planLabel,
   planSigOf,
   reported,
+  spanText,
   spawned,
   stepBrief,
   stepped,
+  ticksOf,
   viewOf,
   windowOf,
   withForeignSteps,
@@ -514,4 +516,98 @@ test('stepBrief: names the tool and the rules', () => {
   expect(s).toMatch(/mcp__kawkas-flock__step/)
   expect(s).toMatch(/done: 0/)
   expect(s).toMatch(/never in a message of its own/)
+})
+
+// ---- the timeline
+
+const NO_USAGE: Usage = { input_tokens: 1, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+const timelineAt = (f: Flock, at: number) => viewOf(f, null, closed, at, 'pl')?.timeline ?? null
+
+test('timeline: from two started agents on, bars in order of start, the working one up to now', () => {
+  let f = spawn(emptyFlock(), 'a', 'A', 'own:P', 100_000)
+  expect(timelineAt(f, 160_000)).toBeNull()
+  f = spawn(f, 'b', 'B', 'own:P', 130_000)
+  f = completed(f, 'a', false, 150_000)
+  const t = timelineAt(f, 160_000)
+  expect(t?.span).toBe(60_000)
+  expect(t?.bars.map(b => [b.title, b.state, b.rounds])).toEqual([
+    ['A', 'failed', [{ from: 0, to: 50_000 }]],
+    ['B', 'running', [{ from: 30_000, to: 60_000 }]],
+  ])
+  // A moment after the start the axis is not yet full.
+  expect(timelineAt(spawn(spawn(emptyFlock(), 'a', 'A', 'own:P', 5), 'b', 'B', 'own:P', 6), 10)?.span).toBe(15_000)
+})
+
+test('timeline: a resumed agent keeps its break, by a spawn and by a message', () => {
+  let f = spawn(spawn(emptyFlock(), 'a', 'A', 'own:P', 0), 'b', 'B', 'own:P', 0)
+  f = completed(completed(f, 'a', true, 20_000), 'b', true, 30_000)
+  f = spawn(f, 'a', 'A', 'own:P', 50_000)
+  f = stepped(f, 'b', NO_USAGE, '', undefined, 60_000)
+  f = stepped(f, 'b', NO_USAGE, '', undefined, 70_000)
+  expect(runOf(f, 'a').pauses).toEqual([{ from: 20_000, to: 50_000 }])
+  expect(runOf(f, 'b').pauses).toEqual([{ from: 30_000, to: 60_000 }])
+  expect(timelineAt(f, 90_000)?.bars.map(b => b.rounds)).toEqual([
+    [{ from: 0, to: 20_000 }, { from: 50_000, to: 90_000 }],
+    [{ from: 0, to: 30_000 }, { from: 60_000, to: 90_000 }],
+  ])
+  // A request already under way when the run was closed, or of unknown time, is no break.
+  const g = completed(f, 'b', false, 95_000)
+  expect(runOf(stepped(g, 'b', NO_USAGE, '', undefined, 94_000), 'b').pauses).toHaveLength(1)
+  expect(runOf(stepped(g, 'b', NO_USAGE, ''), 'b').pauses).toHaveLength(1)
+})
+
+test('timeline: the breaks kept are bounded, the shortest goes', () => {
+  let f = spawn(emptyFlock(), 'a', 'A', 'own:P', 0)
+  for (let i = 1; i <= 30; i++) f = spawn(completed(f, 'a', true, i * 1000), 'a', 'A', 'own:P', i * 1000 + (i === 5 ? 1 : 500))
+  expect(runOf(f, 'a').pauses).toHaveLength(20)
+  expect(runOf(f, 'a').pauses?.some(p => p.from === 5000)).toBe(false)
+})
+
+test('timeline: it starts with the batch; what came before is cut, and said so', () => {
+  let f = spawn(spawn(emptyFlock(), 'old', 'Old', 'own:P', 0), 'again', 'Again', 'own:P', 0)
+  f = completed(f, 'again', true, 10_000)
+  // A new plan's first agent is the old one resumed; another still works from before.
+  f = spawn(f, 'again', 'Again', 'own:Q', 1_000_000)
+  f = spawn(f, 'new', 'New', 'own:Q', 1_020_000)
+  const t = timelineAt(f, 1_040_000)
+  expect(t?.span).toBe(40_000)
+  expect(t?.bars.map(b => [b.title, b.isCut, b.rounds])).toEqual([
+    ['Old', true, [{ from: 0, to: 40_000 }]],
+    ['Again', false, [{ from: 0, to: 40_000 }]],
+    ['New', false, [{ from: 20_000, to: 40_000 }]],
+  ])
+})
+
+test('timeline: state written before 0.5.0 (no breaks, no batch start) still draws', () => {
+  const f = spawn(spawn(emptyFlock(), 'a', 'A', 'own:P', 1000), 'b', 'B', 'own:P', 3000)
+  const { epochAt: _, ...old } = f
+  expect(timelineAt(old, 61_000)).toMatchObject({ span: 60_000, bars: [{ rounds: [{ from: 0, to: 60_000 }] }, { rounds: [{ from: 2000, to: 60_000 }] }] })
+})
+
+test('timeline: the same agents as the rows, the rest counted', () => {
+  let f = emptyFlock()
+  for (let i = 0; i < 12; i++) f = spawn(f, `r${i}`, `R${i}`, 'own:P', i * 1000)
+  for (const i of [9, 10, 11]) f = completed(f, `r${i}`, false, 20_000 + i)
+  const v = viewOf(f, null, closed, 30_000, 'en')
+  expect(v?.timeline?.bars).toHaveLength(MAX_ROWS)
+  expect(v?.timeline?.hidden).toBe(4)
+  expect(new Set(v?.timeline?.bars.map(b => b.key))).toEqual(new Set(v?.rows.map(r => r.key)))
+})
+
+test('ticks: round, few, from seconds to days', () => {
+  const labels = (s: number, max = 4) => ticksOf(s * 1000, max).map(t => t.label)
+  expect(labels(18)).toEqual(['0', '5', '10', '15 s'])
+  expect(labels(300, 3)).toEqual(['0', '2', '4 min'])
+  expect(labels(3 * 3600)).toEqual(['0', '1', '2', '3 h'])
+  for (const s of [0, 1, 15, 61, 599, 4000, 50_000, 1e6, 1e10]) for (const max of [2, 4, 6]) {
+    const t = ticksOf(s * 1000, max)
+    expect(t.length).toBeLessThanOrEqual(max + 1)
+    expect((t[t.length - 1]?.at ?? 0) <= Math.max(1, s) * 1000).toBe(true)
+  }
+})
+
+test('spanText: work, breaks and failures in letters', () => {
+  const bar = { key: 'a', costume: 'pirat' as const, state: 'running' as const, costumeName: '', title: '', isCut: false, rounds: [{ from: 20, to: 40 }, { from: 60, to: 100 }] }
+  expect(spanText(bar, 100, 10)).toBe('  ██··████')
+  expect(spanText({ ...bar, state: 'failed', rounds: [{ from: 100, to: 100 }] }, 100, 10)).toBe('         ▒')
 })

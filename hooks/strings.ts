@@ -13,6 +13,8 @@ export type Strings = {
   effort: Record<string, string>
   tokensWord: string
   ctx: string
+  /** The heading of the timeline. */
+  timeline: string
   /** `Stadko kawek: 3 pracują, 1 gotowe, 1 nie wyszło, +1 w planie, 61%` */
   summary: (c: { running: number; done: number; failed: number; planned: number; percent: number }) => string
 }
@@ -48,6 +50,7 @@ export const STRINGS: Record<Lang, Strings> = {
     effort: { low: 'niski', medium: 'średni', high: 'wysoki', xhigh: 'b. wysoki', max: 'maks' },
     tokensWord: 'tokenów',
     ctx: 'ctx',
+    timeline: 'Oś czasu',
     summary: c =>
       joinSummary(
         'Stadko kawek',
@@ -81,6 +84,7 @@ export const STRINGS: Record<Lang, Strings> = {
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     tokensWord: 'tokens',
     ctx: 'ctx',
+    timeline: 'Timeline',
     summary: c =>
       joinSummary(
         "Kawka's flock",

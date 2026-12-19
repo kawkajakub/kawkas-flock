@@ -1,15 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, Panel, PlanView, RowView, Run, RunStatus, Ui } from '../types'
+import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, Panel, Pause, PlanView, RowView, Run, RunStatus, Ui } from '../types'
 import { COSTUME_COLOR } from './costumes'
-import { DONE_MS, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, lineSvg, paneHeaderSvg, paneRowSvg } from './draw'
+import { DONE_MS, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, lineSvg, paneHeaderSvg, paneRowSvg, timelineHeight, timelineSvg } from './draw'
 import type { PaneWords } from './draw'
 import { COSTUME_KEYS } from './keys'
 import {
   barText,
   completed,
   emptyFlock,
+  fmtTime,
   fromKawkasRules,
   fromSavvy,
   mergePlan,
@@ -17,6 +18,7 @@ import {
   planLabel,
   planSigOf,
   reported,
+  spanText,
   spawned,
   stepBrief,
   stepped,
@@ -24,6 +26,7 @@ import {
   withForeignSteps,
 } from './model'
 import type { Usage } from './model'
+import { stringsOf } from './strings'
 
 // The engine side of the flock: state, hooks, the two tools, the `/kawki` command and the side pane. All logic lives
 // in model.ts (pure) and all drawing in draw.ts (pure); this module reads state, calls them, and writes state back.
@@ -39,8 +42,8 @@ const planAtom = atom({ plugin: 'kawkas-flock', key: 'plan' } as const, null)
 const NO_PLAN = '-'
 const uiAtom = atom({ plugin: 'kawkas-flock', key: 'ui' } as const, { isOpen: false, dismissed: '' })
 const nowAtom = atom({ plugin: 'kawkas-flock', key: 'now' } as const, 0)
-// The pane's folds (collapse/expand, finished rows folded), as savvy-progress's agents pane keeps them.
-const panelAtom = atom({ plugin: 'kawkas-flock', key: 'panel' } as const, { isCompact: false, isDoneCollapsed: false })
+// The pane's folds (collapse/expand, finished rows folded, timeline folded), as savvy-progress's agents pane keeps them.
+const panelAtom = atom({ plugin: 'kawkas-flock', key: 'panel' } as const, { isCompact: false, isDoneCollapsed: false, isTimelineCollapsed: false })
 // True once this process's session start has run. Kept by the host for the session only (no `lasts`): a
 // reload or re-enable of the plugin, which runs `session.start` again, does not reopen a pane the person closed,
 // while the next process (a new or resumed session) starts from false.
@@ -67,6 +70,9 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const fin = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 const isCostume = (v: unknown): v is CostumeKey => typeof v === 'string' && COSTUME_KEYS.includes(v as CostumeKey)
 
+const asPauses = (v: unknown): Pause[] | undefined =>
+  Array.isArray(v) ? v.slice(0, 50).filter((p): p is Pause => isObj(p) && Number.isFinite(p.from) && Number.isFinite(p.to)) : undefined
+
 const asRun = (v: unknown): Run | null => {
   if (!isObj(v) || typeof v.id !== 'string' || !isCostume(v.costume) || !STATUSES.includes(String(v.status))) return null
   const r = v as unknown as Run
@@ -76,6 +82,7 @@ const asRun = (v: unknown): Run | null => {
     description: typeof r.description === 'string' ? r.description : '',
     model: typeof r.model === 'string' ? r.model : 'unknown',
     startedAt: fin(r.startedAt),
+    pauses: asPauses(r.pauses),
     contextTokens: fin(r.contextTokens),
     contextMax: fin(r.contextMax),
     tokens: fin(r.tokens),
@@ -91,6 +98,7 @@ const asFlock = (v: unknown): Flock => {
     runs: v.runs.slice(0, 200).map(asRun).filter((r): r is Run => r !== null),
     deck: Array.isArray(v.deck) ? v.deck.filter(isCostume) : [],
     epoch: fin(v.epoch),
+    epochAt: typeof v.epochAt === 'number' && Number.isFinite(v.epochAt) ? v.epochAt : undefined,
     planSig: typeof v.planSig === 'string' ? v.planSig : '',
   }
 }
@@ -102,7 +110,9 @@ const asUi = (v: unknown): Ui =>
   isObj(v) ? { isOpen: v.isOpen === true, dismissed: typeof v.dismissed === 'string' ? v.dismissed : '' } : { isOpen: false, dismissed: '' }
 
 const asPanel = (v: unknown): Panel =>
-  isObj(v) ? { isCompact: v.isCompact === true, isDoneCollapsed: v.isDoneCollapsed === true } : { isCompact: false, isDoneCollapsed: false }
+  isObj(v)
+    ? { isCompact: v.isCompact === true, isDoneCollapsed: v.isDoneCollapsed === true, isTimelineCollapsed: v.isTimelineCollapsed === true }
+    : { isCompact: false, isDoneCollapsed: false, isTimelineCollapsed: false }
 
 const valueOf = (got: unknown): unknown => (isObj(got) ? got.value : undefined)
 
@@ -270,11 +280,11 @@ async function tick($: EngineInterface): Promise<void> {
 }
 
 /** Counts one model request of a subagent. Never throws: on an error the pane misses one step, the agent's turn goes on. */
-export async function countStep($: EngineInterface, agentId: string, usage: Usage, model: string, effort?: string): Promise<void> {
+export async function countStep($: EngineInterface, agentId: string, usage: Usage, model: string, effort?: string, startedAt?: number): Promise<void> {
   try {
     const flock = asFlock(await read($, flockAtom))
     if (!flock.runs.some(r => r.agentId === agentId)) return
-    await update($, flockAtom, prev => stepped(asFlock(prev), agentId, usage, model, effort), { lasts: 'transcript' })
+    await update($, flockAtom, prev => stepped(asFlock(prev), agentId, usage, model, effort, startedAt), { lasts: 'transcript' })
   } catch {
     // As said above.
   }
@@ -496,10 +506,12 @@ export const register: Register = (on, options) => {
 
   // No `.catch` here: one that calls `next(e)` would send the model request a second time.
   on('turn.step', async function* ($, e, next) {
-    const result = yield* next(e)
     const { agentId } = e
+    // When the request began: where the break of an agent resumed by a message ends.
+    const startedAt = agentId ? await $.clock.now().catch(() => undefined) : undefined
+    const result = yield* next(e)
     const { usage } = result
-    if (agentId && usage) await countStep($, agentId, usage, usage.model || e.model, typeof e.effort === 'string' ? e.effort : undefined)
+    if (agentId && usage) await countStep($, agentId, usage, usage.model || e.model, typeof e.effort === 'string' ? e.effort : undefined, startedAt)
     return result
   })
 
@@ -559,6 +571,17 @@ export const register: Register = (on, options) => {
       />
     )
 
+    const timeline = view.timeline
+    const timelineWord = stringsOf(cfg.lang).timeline
+    const toggleTimeline = (
+      <Button
+        key="flock-timeline-fold"
+        label={`${p.isTimelineCollapsed ? '▸' : '▾'} ${timelineWord}`}
+        plain
+        onPress={() => update($, panelAtom, prev => ({ ...asPanel(prev), isTimelineCollapsed: !asPanel(prev).isTimelineCollapsed }))}
+      />
+    )
+
     // The folded pane's own line of numbers: the fullest context of the agents (running ones first), the tokens, the
     // time and the cost. A Text wraps, so at any width all of it shows.
     const compactInfo = [view.ctxPct === null ? '' : `${w.ctx} ${view.ctxPct}%`, view.header.tokens, view.header.time, view.header.cost].filter(Boolean).join(' · ')
@@ -588,9 +611,10 @@ export const register: Register = (on, options) => {
           alt={clipAlt(`${row.costumeName}: ${row.title}`)}
         />
       )
-      const lines = 1 + (view.finished > 0 ? 1 : 0)
+      const lines = 1 + (view.finished > 0 ? 1 : 0) + (timeline ? 1 : 0)
+      const timelineH = timeline && !p.isTimelineCollapsed ? timelineHeight(timeline.bars.length) : 0
       // The drawings scale down in a pane narrower than W but the button lines do not: they count half again.
-      const gridH = PANE_HEAD_H + Math.round(lines * TEXT_LINE_H * 1.5) + shownRows.reduce((sum, row) => sum + (row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H), 0)
+      const gridH = PANE_HEAD_H + timelineH + Math.round(lines * TEXT_LINE_H * 1.5) + shownRows.reduce((sum, row) => sum + (row.state === 'planned' ? PANE_PLAN_H : PANE_ROW_H), 0)
       return (
         <Box flexDirection="column">
           {/* The dotted grid sizes the pane; the content lies over it, as an absolute Box paints over what is before it. */}
@@ -604,6 +628,14 @@ export const register: Register = (on, options) => {
               alt={clipAlt(`${hd.title}: ${hd.cost}, ${hd.time}`)}
             />
             {toggleCompact}
+            {timeline && toggleTimeline}
+            {timeline && !p.isTimelineCollapsed && (
+              <Svg
+                key="flock-timeline"
+                source={timelineSvg(timeline, W)}
+                alt={clipAlt(`${timelineWord}: ${timeline.bars.length + timeline.hidden}, ${fmtTime(timeline.span)}`)}
+              />
+            )}
             {before.map(rowSvg)}
             {view.finished > 0 && toggleDone}
             {after.map(rowSvg)}
@@ -679,10 +711,28 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
+    // The timeline in letters: the glyph and the costume in a column, then the bar, its axis' length under them.
+    const spanW = Math.max(6, Math.min(60, cols - 16))
     return (
       <Box flexDirection="column">
         {head}
         {totals}
+        {timeline && (
+          <Box key="flock-timeline" flexDirection="column" marginTop={1}>
+            {toggleTimeline}
+            {!p.isTimelineCollapsed &&
+              timeline.bars.map(bar => (
+                <Text key={`flock-time-${bar.key}`} color={COSTUME_COLOR[bar.costume]} wrap="truncate-end">
+                  {`${GLYPH[bar.state]} ${[...bar.costumeName].slice(0, 12).join('').padEnd(12)} ${spanText(bar, timeline.span, spanW)}`}
+                </Text>
+              ))}
+            {!p.isTimelineCollapsed && (
+              <Text dimColor wrap="truncate-end">
+                {`${(timeline.hidden > 0 ? `+${timeline.hidden}` : '').padEnd(15)}0${fmtTime(timeline.span).padStart(spanW - 1)}`}
+              </Text>
+            )}
+          </Box>
+        )}
         {before.map(textRow)}
         {view.finished > 0 && (
           <Box key="flock-done-head" marginTop={1}>

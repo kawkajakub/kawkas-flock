@@ -32,7 +32,18 @@ the dark theme), and the pane folds:
 - **▾ Zakończone · N** (Finished; N counts all of them) above the finished agents folds them away (▸) or shows them again (▾); the running
   ones and the planned tasks stay.
 
-The bars in the pane are thin (5 px): the costume pattern at half its size, the tip at full size, centred on the bar
+**▾ Oś czasu** (Timeline), under the header once two agents have started, shows who worked when: one axis from the
+start of the plan's first agent to now, with a few round time marks, and one bar per agent in its
+costume pattern, next to the jackdaw's head (and the task, in a wide pane).
+- The end of a bar says how it went: a dot where the agent works now, a check when it is done, and a red cross when it
+  failed (the bar is then grey and cracked, the head upside down).
+- A dashed line between two bars of one agent is the break before it was resumed. A small arrow at 0 marks an agent
+  that was already working when this plan began.
+- It shows the same agents as the list (at most 8, "+N" counts the rest), not the planned tasks. The heading folds it
+  away (▸). Nothing in it moves: the bars of working agents grow with the pane's clock. In the terminal it is drawn
+  in letters.
+
+The bars of the list are thin (5 px): the costume pattern at half its size, the tip at full size, centred on the bar
 (the train stands on its rails).
 
 Each jackdaw shows one of four states:
@@ -117,6 +128,9 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.5.0 — a timeline of the agents, under the header: who worked at the same time as whom, for how long, and who
+  failed. It folds under "▾ Oś czasu" (Timeline). The break of a resumed agent is now remembered and shown; breaks
+  from before this version are not known, so such an agent has one unbroken bar.
 - 0.4.1 — closed by hand, the pane opens by itself again only for a new plan or in a new session, not for every batch
   of agents. The savvy-progress agents pane stays closed also while the flock is idle, until you open it yourself
   (`/agents-info`). An agent whose end was missed no longer works forever: every 30 seconds the flock checks which
