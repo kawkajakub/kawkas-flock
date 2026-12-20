@@ -547,6 +547,28 @@ test('a new process closes the workflow agents of the one before', async ($, on)
   expect(flockOf().runs.map(r => r.status)).toEqual(['failed'])
 })
 
+test('an agent carried into a new plan, its end missed, stays in view as failed', async ($, on) => {
+  const { clock } = await start($, on)
+  await $.tool.call({ tool: PROGRESS, title: 'One', tasks: [{ title: 'a', level: 'Z1' }] } as never)
+  await spawn($, '1')
+  await step($, '1')
+  await $.tool.call({ tool: PROGRESS, title: 'Two', tasks: [{ title: 'b', level: 'Z1' }] } as never)
+  await spawn($, '2')
+  await clock.advance(35_000)
+  expect(flockOf().runs[0]).toMatchObject({ status: 'failed', epoch: flockOf().epoch })
+})
+
+test('an agent started after a plan was finished does not show under it', async ($, on) => {
+  await start($, on)
+  await $.tool.call({ tool: PROGRESS, title: 'Old plan', tasks: [{ title: 'a', level: 'Z1' }], finished: true } as never)
+  await spawn($, '1')
+  const ui = await mountPane($, 'desktop')
+  const text = await svgText(ui)
+  expect(text).toMatch(/Stadko kawek: /)
+  expect(text).not.toMatch(/Old plan/)
+  await ui.unmount()
+})
+
 test('a state error while an agent works leaves its request alone', async ($, on) => {
   let isBroken = false
   on('state.get', { plugin: PLUGIN, key: 'flock' } as never, (_$, e, next) => {

@@ -5,6 +5,7 @@ import type {
   FlockView,
   Lang,
   OwnPlan,
+  Past,
   Pause,
   PlanTask,
   PlanView,
@@ -169,16 +170,31 @@ export const drawCostume = (
   return { costume, deck: left }
 }
 
-export type SpawnInfo = { id: string; agentId?: string; type: string; description: string; model: string; at: number; isWorkflow?: boolean }
+export type SpawnInfo = { id: string; agentId?: string; type: string; description: string; model: string; at: number; isWorkflow?: boolean; donePlan?: string }
 
-/** At most MAX_RUNS: the oldest finished runs go first, then the oldest of all. */
-const capRuns = (runs: Run[]): Run[] => {
+/**
+ * At most MAX_RUNS: the finished runs of older batches go first, then the oldest finished ones, then the oldest of
+ * all. What the batch's own dropped runs worked and cost is added to `past`, so its totals stay right.
+ */
+const capRuns = (runs: Run[], epoch: number, before: Past | undefined): { runs: Run[]; past?: Past } => {
   let list = runs
+  let past = before
   while (list.length > MAX_RUNS) {
-    const i = list.findIndex(r => r.status !== 'running')
-    list = list.filter((_, n) => n !== (i >= 0 ? i : 0))
+    const old = list.findIndex(r => r.status !== 'running' && r.epoch !== epoch)
+    const gone = list[old >= 0 ? old : Math.max(0, list.findIndex(r => r.status !== 'running'))] as Run
+    list = list.filter(r => r !== gone)
+    if (old >= 0) continue
+    const to = gone.endedAt ?? gone.startedAt
+    past = {
+      done: (past?.done ?? 0) + (gone.status === 'done' ? 1 : 0),
+      failed: (past?.failed ?? 0) + (gone.status === 'failed' ? 1 : 0),
+      tokens: (past?.tokens ?? 0) + gone.tokens,
+      costUsd: (past?.costUsd ?? 0) + gone.costUsd,
+      from: Math.min(past?.from ?? gone.startedAt, gone.startedAt),
+      to: Math.max(past?.to ?? to, to),
+    }
   }
-  return list
+  return { runs: list, ...(past ? { past } : {}) }
 }
 
 /** The breaks of a run that works again at `at`. Work that began before the recorded end means it never stopped: no break. */
@@ -193,16 +209,17 @@ const pausesAt = (r: Run, at: number): Pause[] | undefined => {
 
 /**
  * A subagent started. A new batch (epoch) begins when the plan's signature changed, or when there is no plan
- * and nothing is running; finished runs of older batches are then dropped. A spawn whose id is known (a resumed
- * agent) keeps its run and costume and runs again, the break noted.
+ * and nothing is running; finished runs of older batches are kept, hidden, while there is room, in case their agent is
+ * resumed. A spawn whose id is known (a resumed agent) keeps its run and costume and runs again, the break noted.
  */
 export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: readonly number[]): Flock => {
   const id = str(info.id, 200)
   const sig = typeof planSig === 'string' ? planSig : ''
   const isNewEpoch = sig !== flock.planSig || (sig === '' && !flock.runs.some(r => r.status === 'running'))
   const epoch = isNewEpoch ? flock.epoch + 1 : flock.epoch
-  // Every run is of an older epoch then: the finished ones go, except the one being resumed.
-  const runs = isNewEpoch ? flock.runs.filter(r => r.status === 'running' || r.id === id) : flock.runs
+  const runs = flock.runs
+  const past = isNewEpoch ? undefined : flock.past
+  const donePlan = str(info.donePlan, 200) || undefined
   const model = str(info.model) || 'unknown'
   const at = num(info.at)
   const epochAt = isNewEpoch ? at : flock.epochAt
@@ -214,6 +231,8 @@ export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: re
       epoch,
       epochAt,
       planSig: sig,
+      donePlan,
+      past,
       runs: runs.map(r =>
         r.id !== id
           ? r
@@ -251,7 +270,7 @@ export const spawned = (flock: Flock, info: SpawnInfo, planSig: string, rand: re
     epoch,
     ...(info.isWorkflow ? { isWorkflow: true } : {}),
   }
-  return { runs: capRuns([...runs, run]), deck: drawn.deck, epoch, epochAt, planSig: sig }
+  return { ...capRuns([...runs, run], epoch, past), deck: drawn.deck, epoch, epochAt, planSig: sig, ...(donePlan ? { donePlan } : {}) }
 }
 
 const sumTokens = (u: Usage): number =>
@@ -294,7 +313,10 @@ export const stepped = (flock: Flock, agentId: string, usage: Usage, model: stri
   }
 }
 
-/** A subagent's turn ended (savvy-progress's `turn.complete`). The turn's usage counts only when no request was seen. */
+/**
+ * A subagent's turn ended (savvy-progress's `turn.complete`). The turn's usage counts only when no request was seen.
+ * An agent carried over from an older batch joins the current one, so its end stays in view.
+ */
 export const completed = (flock: Flock, agentId: string, isAnswer: boolean, at: number, usage?: Usage & { model?: string }): Flock => {
   if (!agentId || !flock.runs.some(r => r.agentId === agentId)) return flock
   return {
@@ -307,6 +329,7 @@ export const completed = (flock: Flock, agentId: string, isAnswer: boolean, at: 
         ...r,
         status: isAnswer ? 'done' : 'failed',
         endedAt: num(at),
+        epoch: flock.epoch,
         ...(fallback
           ? { model, tokens: sumTokens(cleanUsage(fallback)), costUsd: costOf(model, cleanUsage(fallback), false) }
           : {}),
@@ -423,6 +446,9 @@ export const pickPlan = (ownPlan: OwnPlan | null, kawkasRules: PlanView | null, 
 /** '' for no plan or a finished one, else `${source}:${title}`. */
 export const planSigOf = (plan: PlanView | null): string => (plan && !plan.isFinished ? `${plan.source}:${plan.title}` : '')
 
+/** '' unless the plan is finished, else its `${source}:${title}`: what SpawnInfo's `donePlan` takes. */
+export const donePlanOf = (plan: PlanView | null): string => (plan?.isFinished ? clip(`${plan.source}:${plan.title}`, 200) : '')
+
 /** savvy-progress's `agents`: their self-reported steps fill a run of ours that has none of its own. */
 export const withForeignSteps = (flock: Flock, savvyAgents: unknown): Flock => {
   if (!Array.isArray(savvyAgents)) return flock
@@ -460,7 +486,31 @@ const pctOf = (r: Run): number | null => {
   return r.status === 'failed' ? 0.4 : null
 }
 
-const elapsed = (r: Run, at: number): number => (r.endedAt ?? Math.max(at, r.startedAt)) - r.startedAt
+/** When a run worked, up to its end or `at`, oldest first: more than one round when it was resumed. */
+const roundsOf = (r: Run, at: number): Pause[] => {
+  const all: Pause[] = []
+  let from = r.startedAt
+  for (const p of r.pauses ?? []) {
+    all.push({ from, to: Math.max(from, p.from) })
+    from = Math.max(from, p.to)
+  }
+  all.push({ from, to: Math.max(from, r.endedAt ?? at) })
+  return all
+}
+
+/** A run's working time, its breaks left out. */
+const elapsed = (r: Run, at: number): number => roundsOf(r, at).reduce((sum, x) => sum + x.to - x.from, 0)
+
+/** The time in which at least one of these rounds was going on. */
+const busyTime = (rounds: Pause[]): number => {
+  let sum = 0
+  let end = -Infinity
+  for (const { from, to } of [...rounds].sort((a, b) => a.from - b.from)) {
+    sum += Math.max(0, to - Math.max(from, end))
+    end = Math.max(end, to)
+  }
+  return sum
+}
 
 const ctxPctOf = (r: Run): number => (r.contextMax > 0 ? Math.min(100, Math.max(0, Math.round((r.contextTokens / r.contextMax) * 100))) : 0)
 
@@ -501,6 +551,9 @@ const plannedRow = (t: PlanTask, n: number, s: Strings): RowView => ({
   statusWord: s.status.planned,
 })
 
+/** The batch's finished agents that are no longer among the runs. */
+const pastCount = (flock: Flock): number => (flock.past ? flock.past.done + flock.past.failed : 0)
+
 /**
  * The batch's agents on one axis, from its start to now (or to the last end). `shown` are the runs the list has room
  * for. What an agent did before the batch began is left out: an agent carried over from an older one starts at 0.
@@ -514,13 +567,7 @@ const timelineOf = (flock: Flock, visible: readonly Run[], shown: ReadonlySet<st
     .filter(r => shown.has(r.id))
     .sort((a, b) => a.startedAt - b.startedAt)
     .map((r): TimeBar => {
-      const all: Pause[] = []
-      let from = r.startedAt
-      for (const p of r.pauses ?? []) {
-        all.push({ from, to: Math.max(from, p.from) })
-        from = Math.max(from, p.to)
-      }
-      all.push({ from, to: Math.max(from, endOf(r)) })
+      const all = roundsOf(r, at)
       const rounds = all.filter((x, i) => x.to > start || i === all.length - 1)
       return {
         key: r.id,
@@ -532,7 +579,7 @@ const timelineOf = (flock: Flock, visible: readonly Run[], shown: ReadonlySet<st
         isCut: (rounds[0]?.from ?? start) < start,
       }
     })
-  return { bars, span: Math.max(MIN_SPAN, ...visible.map(r => endOf(r) - start)), hidden: visible.length - bars.length }
+  return { bars, span: Math.max(MIN_SPAN, ...visible.map(r => endOf(r) - start)), hidden: visible.length + pastCount(flock) - bars.length }
 }
 
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400]
@@ -549,10 +596,15 @@ export const ticksOf = (span: number, max: number): { at: number; label: string 
 }
 
 /** Everything the band draws, or null when there is no plan and no visible run. */
-export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, lang: Lang): FlockView | null => {
+export const viewOf = (flock: Flock, given: PlanView | null, ui: Ui, at: number, lang: Lang): FlockView | null => {
   const s = stringsOf(lang)
   const visible = flock.runs.filter(r => r.epoch === flock.epoch || r.status === 'running')
+  // A plan already finished when these agents started is not theirs: no title, no 100% from it.
+  const plan = visible.length && given?.isFinished && donePlanOf(given) === flock.donePlan ? null : given
   if (!plan && !visible.length) return null
+  const past = flock.past
+  const doneCount = visible.filter(r => r.status === 'done').length + (past?.done ?? 0)
+  const failedCount = visible.filter(r => r.status === 'failed').length + (past?.failed ?? 0)
 
   const running = visible.filter(r => r.status === 'running')
   const failed = visible.filter(r => r.status === 'failed')
@@ -591,7 +643,7 @@ export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, 
   const segments: SegmentView[] = shown.map(r => ({ costume: r.costume, state: r.status as RunStatus, pct: pctOf(r) }))
 
   const meanOfRuns = (): number =>
-    visible.length ? visible.reduce((sum, r) => sum + (r.status === 'done' ? 1 : r.status === 'failed' ? 0 : (pctOf(r) ?? 0)), 0) / visible.length : 0
+    visible.length ? (doneCount + running.reduce((sum, r) => sum + (pctOf(r) ?? 0), 0)) / (running.length + doneCount + failedCount) : 0
   const raw =
     plan && plan.isFinished
       ? 1
@@ -602,35 +654,33 @@ export const viewOf = (flock: Flock, plan: PlanView | null, ui: Ui, at: number, 
   const whole = Math.max(0, Math.min(100, Math.round(raw * 100)))
   const percent = isFinished ? (plan ? 100 : whole) : Math.min(99, whole)
 
-  const cost = visible.reduce((sum, r) => sum + r.costUsd, 0)
-  const tokens = visible.reduce((sum, r) => sum + r.tokens, 0)
-  const time = visible.length
-    ? Math.max(...visible.map(r => r.endedAt ?? Math.max(at, r.startedAt))) - Math.min(...visible.map(r => r.startedAt))
-    : 0
+  const cost = visible.reduce((sum, r) => sum + r.costUsd, past?.costUsd ?? 0)
+  const tokens = visible.reduce((sum, r) => sum + r.tokens, past?.tokens ?? 0)
+  const time = busyTime([...(past ? [{ from: past.from, to: past.to }] : []), ...visible.flatMap(r => roundsOf(r, at))])
 
   return {
     sig: `${flock.epoch}|${planSigOf(plan)}|${visible.length}`,
     line: {
       birds,
-      hiddenBirds: visible.length - shown.length,
+      hiddenBirds: visible.length + pastCount(flock) - shown.length,
       planned: planned.length,
       segments,
       percent,
       isRunning: running.length > 0,
       isFinished,
       isOpen: ui.isOpen === true,
-      summary: s.summary({ running: running.length, done: done.length, failed: failed.length, planned: planned.length, percent }),
+      summary: s.summary({ running: running.length, done: doneCount, failed: failedCount, planned: planned.length, percent }),
     },
     header: {
       title: plan?.title || s.title,
       cost: '≈' + fmtCost(cost),
       tokens: `${fmtTokens(tokens)} ${s.tokensWord}`,
       time: fmtTime(time),
-      hiddenRows: allRows.length - rows.length,
+      hiddenRows: allRows.length + pastCount(flock) - rows.length,
     },
     rows,
     timeline: timelineOf(flock, visible, new Set(rows.map(row => row.key)), s, at),
-    finished: done.length + failed.length,
+    finished: doneCount + failedCount,
     ctxPct: visible.length ? Math.max(...(running.length ? running : visible).map(ctxPctOf)) : null,
   }
 }

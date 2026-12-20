@@ -22,6 +22,9 @@ At the top: the plan's title and three tiles, the estimated cost, the tokens and
 - context used, tokens, estimated cost and time,
 - the status,
 
+(a row's time is the agent's working time, without the break before it was resumed; the time at the top is the time in
+which at least one agent was working)
+
 and the tasks of the plan not started yet, dimmed at the bottom. The list shows at most 8 rows ("+N" at the top counts
 the rest); up to 4 failed agents always get their place before the others. Above the prompt the flock draws nothing.
 
@@ -73,7 +76,7 @@ Each jackdaw shows one of four states:
 | Maszynista | Train driver | green carriages running on rails; at the tip a locomotive with a puff of smoke |
 
 Costumes are drawn at random, without repeats, until all 12 have been used. A costume stays with its agent for good,
-also after a reload or when the agent is resumed.
+also after a reload or when the agent is resumed, under a later plan too (the flock remembers the last 40 agents).
 
 ## Cost
 
@@ -128,6 +131,10 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.5.1 (20.12.2026) — fixes. An agent still working when a new plan begins stays in the list when it ends, also when
+  it fails. An agent resumed under a later plan keeps its costume, tokens and cost. Agents started after a plan was
+  finished no longer show under its title and 100%. The time leaves out breaks: in a row those of the agent, at the top
+  the time in which no agent worked. With more than 40 agents, the count, cost and tokens at the top cover all of them.
 - 0.5.0 — a timeline of the agents, under the header: who worked at the same time as whom, for how long, and who
   failed. It folds under "▾ Oś czasu" (Timeline). The break of a resumed agent is now remembered and shown; breaks
   from before this version are not known, so such an agent has one unbroken bar.

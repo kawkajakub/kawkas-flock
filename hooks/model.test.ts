@@ -108,7 +108,7 @@ test('deck: spawns wear 12 different costumes, and a 13th avoids the ones still 
 
 // ---- epochs
 
-test('epoch: a new plan starts a new batch and drops finished runs of the old one', () => {
+test('epoch: a new plan starts a new batch; finished runs of the old one are kept but hidden', () => {
   let f = spawn(emptyFlock(), 'a', 'x', 'own:One')
   f = spawn(f, 'b', 'y', 'own:One')
   expect(f.epoch).toBe(1)
@@ -116,7 +116,8 @@ test('epoch: a new plan starts a new batch and drops finished runs of the old on
   f = spawn(f, 'c', 'z', 'own:Two')
   expect(f.epoch).toBe(2)
   expect(f.planSig).toBe('own:Two')
-  expect(f.runs.map(r => r.id)).toEqual(['b', 'c'])
+  expect(f.runs.map(r => r.id)).toEqual(['a', 'b', 'c'])
+  expect(viewOf(f, null, closed, 20, 'pl')?.rows.map(r => r.key)).toEqual(['b', 'c'])
 })
 
 test('epoch: without a plan, a spawn after an idle moment restarts the batch; while busy it joins', () => {
@@ -126,7 +127,7 @@ test('epoch: without a plan, a spawn after an idle moment restarts the batch; wh
   f = completed(completed(f, 'a', true, 5), 'b', false, 6)
   f = spawn(f, 'c')
   expect(f.epoch).toBe(2)
-  expect(f.runs.map(r => r.id)).toEqual(['c'])
+  expect(viewOf(f, null, closed, 10, 'pl')?.rows.map(r => r.key)).toEqual(['c'])
 })
 
 test('epoch: a resumed agent keeps its run and costume and runs again', () => {
@@ -509,6 +510,81 @@ test('viewOf: an old batch is hidden except runs still running', () => {
   const v = viewOf(f, null, closed, 2, 'pl')
   expect(v?.rows.map(r => r.key)).toEqual(['b', 'c'])
   expect(v?.sig).toBe('2||2')
+})
+
+test('viewOf: an agent carried over from an older batch stays in view when it ends', () => {
+  for (const isAnswer of [false, true]) {
+    let f = spawn(emptyFlock(), 'a', 'x', 'own:One')
+    f = spawn(f, 'b', 'y', 'own:Two', 10)
+    f = completed(f, 'a', isAnswer, 20)
+    const v = viewOf(f, null, closed, 30, 'pl')
+    expect(v?.rows.map(r => [r.key, r.state])).toEqual([['b', 'running'], ['a', isAnswer ? 'done' : 'failed']])
+    expect(v?.finished).toBe(1)
+  }
+})
+
+const MILLION: Usage = { input_tokens: 1e6, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+
+test('epoch: an agent of an older batch, resumed by a spawn or by a message, keeps its costume and totals', () => {
+  let f = spawn(emptyFlock(), 'a', 'x', 'own:One')
+  f = completed(stepped(f, 'a', MILLION, 'claude-opus-5-5'), 'a', true, 10)
+  const { costume } = runOf(f, 'a')
+  f = spawn(f, 'b', 'y', 'own:Two', 20)
+  const bySpawn = stepped(spawn(f, 'a', 'x', 'own:Two', 30, 42), 'a', MILLION, 'claude-opus-5-5', undefined, 30)
+  const byMessage = stepped(f, 'a', MILLION, 'claude-opus-5-5', undefined, 30)
+  for (const g of [bySpawn, byMessage]) {
+    expect(runOf(g, 'a')).toMatchObject({ status: 'running', costume, tokens: 2e6, requests: 2 })
+    expect(viewOf(g, null, closed, 40, 'pl')?.rows.map(r => r.key)).toEqual(['a', 'b'])
+    const v = viewOf(completed(g, 'a', true, 50), null, closed, 60, 'pl')
+    expect(v?.rows.map(r => [r.key, r.state])).toEqual([['b', 'running'], ['a', 'done']])
+  }
+})
+
+test('runs: the limit drops older batches first, and the current totals do not count them', () => {
+  let f = emptyFlock()
+  for (let i = 0; i < 3; i++) f = completed(stepped(spawn(f, `old${i}`, 'o', 'own:One', i), `old${i}`, MILLION, 'claude-opus-5-5'), `old${i}`, true, i)
+  for (let i = 0; i < MAX_RUNS; i++) f = completed(spawn(f, `n${i}`, 'n', 'own:Two', 10 + i), `n${i}`, true, 10 + i)
+  expect(f.runs).toHaveLength(MAX_RUNS)
+  expect(f.runs.every(r => r.id.startsWith('n'))).toBe(true)
+  expect(viewOf(f, null, closed, 100, 'en')).toMatchObject({ finished: MAX_RUNS, header: { tokens: '0 tokens' } })
+})
+
+test('viewOf: past MAX_RUNS agents the count, cost, tokens and time stay right', () => {
+  let f = emptyFlock()
+  for (let i = 0; i < 60; i++) {
+    f = stepped(spawn(f, `r${i}`, `R${i}`, 'own:P', i * 1000), `r${i}`, MILLION, 'claude-opus-5-5', undefined, i * 1000)
+    f = completed(f, `r${i}`, i % 10 !== 0, i * 1000 + 1000)
+  }
+  expect(f.runs).toHaveLength(MAX_RUNS)
+  const v = viewOf(f, null, closed, 60_000, 'en')
+  expect(v?.finished).toBe(60)
+  expect(v?.header).toMatchObject({ cost: '≈$240.0', tokens: '60.0M tokens', time: '1:00', hiddenRows: 60 - MAX_ROWS })
+  expect(v?.timeline?.hidden).toBe(60 - MAX_ROWS)
+  expect(v?.line.summary).toBe("Kawka's flock: 54 done, 6 failed, 90%")
+  // A new plan starts from zero.
+  expect(viewOf(spawn(f, 'z', 'Z', 'own:Q', 70_000), null, closed, 71_000, 'en')).toMatchObject({ finished: 0, header: { tokens: '0 tokens', time: '0:01' } })
+})
+
+test('viewOf: the time is working time, the break of a resumed agent left out', () => {
+  let f = completed(spawn(emptyFlock(), 'a', 'A', 'own:P', 0), 'a', true, 120_000)
+  f = stepped(f, 'a', MILLION, '', undefined, 3_720_000)
+  expect(viewOf(f, null, closed, 3_750_000, 'pl')?.rows[0]?.time).toBe('2:30')
+  f = completed(f, 'a', true, 3_780_000)
+  const v = viewOf(f, null, closed, 3_780_000, 'pl')
+  expect(v?.rows[0]?.time).toBe('3:00')
+  expect(v?.header.time).toBe('3:00')
+  // Agents that work side by side count once in the header.
+  f = completed(spawn(f, 'b', 'B', 'own:P', 60_000), 'b', true, 180_000)
+  expect(viewOf(f, null, closed, 3_780_000, 'pl')?.header.time).toBe('4:00')
+})
+
+test('viewOf: a plan finished before these agents started is not shown as theirs; one finished after is', () => {
+  const old: PlanView = { source: 'own', title: 'Old', tasks: [], total: 2, done: 2, isFinished: true }
+  const info = { id: 'a', agentId: 'a', type: '', description: 'A', model: 'claude-opus-5-5', at: 0 }
+  const after = spawned(emptyFlock(), { ...info, donePlan: 'own:Old' }, '', rand(1))
+  expect(viewOf(after, old, closed, 10, 'en')).toMatchObject({ header: { title: "Kawka's flock" }, line: { percent: 0, isFinished: false } })
+  const before = completed(spawned(emptyFlock(), info, '', rand(1)), 'a', true, 5)
+  expect(viewOf(before, old, closed, 10, 'en')).toMatchObject({ header: { title: 'Old' }, line: { percent: 100, isFinished: true } })
 })
 
 test('stepBrief: names the tool and the rules', () => {

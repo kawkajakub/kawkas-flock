@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, Panel, Pause, PlanView, RowView, Run, RunStatus, Ui } from '../types'
+import type { CostumeKey, Flock, FlockView, Lang, OwnPlan, Panel, Past, Pause, PlanView, RowView, Run, RunStatus, Ui } from '../types'
 import { COSTUME_COLOR } from './costumes'
 import { DONE_MS, PANE_HEAD_H, PANE_PLAN_H, PANE_ROW_H, gridSvg, gridTiles, lineSvg, paneHeaderSvg, paneRowSvg, timelineHeight, timelineSvg } from './draw'
 import type { PaneWords } from './draw'
@@ -9,6 +9,7 @@ import { COSTUME_KEYS } from './keys'
 import {
   barText,
   completed,
+  donePlanOf,
   emptyFlock,
   fmtTime,
   fromKawkasRules,
@@ -92,6 +93,9 @@ const asRun = (v: unknown): Run | null => {
   }
 }
 
+const asPast = (v: unknown): Past | undefined =>
+  isObj(v) ? { done: fin(v.done), failed: fin(v.failed), tokens: fin(v.tokens), costUsd: fin(v.costUsd), from: fin(v.from), to: fin(v.to) } : undefined
+
 const asFlock = (v: unknown): Flock => {
   if (!isObj(v) || !Array.isArray(v.runs)) return emptyFlock()
   return {
@@ -100,6 +104,8 @@ const asFlock = (v: unknown): Flock => {
     epoch: fin(v.epoch),
     epochAt: typeof v.epochAt === 'number' && Number.isFinite(v.epochAt) ? v.epochAt : undefined,
     planSig: typeof v.planSig === 'string' ? v.planSig : '',
+    donePlan: typeof v.donePlan === 'string' ? v.donePlan : undefined,
+    past: asPast(v.past),
   }
 }
 
@@ -319,7 +325,7 @@ async function closeStale($: EngineInterface, isNewProcess: boolean): Promise<vo
         ...f,
         runs: f.runs.map((r): Run => {
           const status = r.status === 'running' && ids.has(r.id) ? ended(r) : null
-          return status ? { ...r, status, endedAt: at } : r
+          return status ? { ...r, status, endedAt: at, epoch: f.epoch } : r
         }),
       }
     },
@@ -479,7 +485,8 @@ export const register: Register = (on, options) => {
     // Drawn before `update`, which may run its change more than once.
     const rand = Array.from({ length: 12 }, () => Math.random())
     const at = await $.clock.now()
-    const sig = planSigOf(await currentPlan($))
+    const plan = await currentPlan($)
+    const sig = planSigOf(plan)
     await update(
       $,
       flockAtom,
@@ -494,6 +501,7 @@ export const register: Register = (on, options) => {
             model: started.model,
             at,
             isWorkflow: e.workflow !== undefined,
+            donePlan: donePlanOf(plan),
           },
           sig,
           rand,

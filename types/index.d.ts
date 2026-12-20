@@ -54,7 +54,14 @@ export type Flock = {
   epochAt?: number
   /** Signature of the plan the current epoch belongs to ('' = none). */
   planSig: string
+  /** The finished plan ('source:title') that stood when the latest agent started: these agents are not its work. */
+  donePlan?: string
+  /** What the current epoch's runs dropped over the limit add to its totals. Absent while none was. */
+  past?: Past
 }
+
+/** Sums over dropped runs; from..to is the stretch of time they worked in. */
+export type Past = { done: number; failed: number; tokens: number; costUsd: number; from: number; to: number }
 
 /** `hint` is the task's level ('Z3'), a savvy tier ('careful') or ''. */
 export type PlanTask = { title: string; hint: string }
