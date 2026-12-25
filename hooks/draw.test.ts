@@ -283,6 +283,27 @@ test('pane: header tiles shrink their values instead of cutting them', () => {
   }
 })
 
+// Widths per font px of the semibold system font with tabular digits, as Chrome on macOS draws it at 9 px (its widest).
+const REAL: Record<string, number> = { ':': 0.349, '.': 0.349, M: 0.914, k: 0.601 }
+const realWidth = (s: string, size: number) => [...s].reduce((w, ch) => w + size * (REAL[ch] ?? 0.676), 0)
+
+test('pane: no header value leaves its tile, hours included', () => {
+  for (const w of [160, 176, 200, 232, 264, 320, 440, 900])
+    for (const time of ['0:00', '2:15', '00:00:00', '1:11:11', '12:34:56', '111:11:11'])
+      for (const [cost, tokens] of [['≈$0.42', '120k'], ['≈$123.45', '41.2M']] as const) {
+        const s = paneHeaderSvg({ title: 'Odcinek 3', cost, tokens: `${tokens} tokenów`, time, hiddenRows: 0 }, w, WORDS)
+        const tiles = [...s.matchAll(/<rect class="tile" x="(\d+)" y="26" width="(\d+)"/g)].map(m => [Number(m[1]), Number(m[2])] as const)
+        const values = [...s.matchAll(/x="(\d+)" y="59" font-size="([\d.]+)" font-weight="600">([^<]*)</g)]
+        expect(values.map(m => m[3])).toEqual([cost, tokens, time])
+        expect(tiles.length).toBe(3)
+        tiles.forEach(([x, tw], i) => {
+          const m = values[i] as RegExpMatchArray
+          expect(Number(m[1]) + realWidth(m[3] as string, Number(m[2])) <= x + tw - 3).toBe(true)
+          expect(x + tw <= (tiles[i + 1]?.[0] ?? w + 1)).toBe(true)
+        })
+      }
+})
+
 test('grid: tiles cover the height in pieces the engine accepts', () => {
   for (const h of [0, 1, 300, 4096, 4097, 10_000]) {
     const t = gridTiles(h)

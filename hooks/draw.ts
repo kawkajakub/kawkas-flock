@@ -41,6 +41,11 @@ const birdState = (v: unknown): BirdState => v === 'planned' ? v : runStatus(v)
 const textWidth = (s: string, size: number): number =>
   [...s].reduce((w, ch) => w + size * (/[\s.,:;'|!il1()[\]]/.test(ch) ? 0.3 : /[A-ZĄĆĘŁŃÓŚŹŻmw@%]/.test(ch) ? 0.72 : 0.56), 0)
 
+// The same for text made mostly of numbers. FONT sets tabular digits, so a '1' is as wide as an '8'; these widths are
+// measured ones (San Francisco, the system font on a Mac).
+const numWidth = (s: string, size: number): number =>
+  [...s].reduce((w, ch) => w + (/[\d$≈]/.test(ch) ? size * 0.64 : /[M%]/.test(ch) ? size * 0.9 : textWidth(ch, size)), 0)
+
 const fitText = (s: string, size: number, maxW: number): string => {
   if (textWidth(s, size) <= maxW) return s
   let out = ''
@@ -524,12 +529,12 @@ const words = (v: unknown): PaneWords => {
   return { cost: str(o.cost), tokens: str(o.tokens), time: str(o.time), ctx: str(o.ctx) }
 }
 
-/** textWidth is an estimate: what must not be cut is measured this much wider. */
+/** The widths are estimates: what must not be cut is measured this much wider. */
 const SAFE = 1.1
 
 /** The largest font size from `max` down to `min` at which `s` fits `room`; `min` when none does. */
 const fitSize = (s: string, room: number, max: number, min: number): number => {
-  const w = textWidth(s, max) * SAFE
+  const w = numWidth(s, max) * SAFE
   return w <= room ? max : Math.max(min, Math.floor((max * room / w) * 2) / 2)
 }
 
@@ -553,17 +558,17 @@ export function paneStats(row: RowView | Record<string, unknown>, labels: PaneWo
     join([`ctx ${pct}`, tok, time], ' · '),
   ]
   const R0 = Math.max(20, fin(room, 200))
-  const keep = steps ? textWidth(steps, 11) + 10 : 0
+  const keep = steps ? numWidth(steps, 11) + 10 : 0
   const lead = clamp(fin(left, 0), 0, R0 / 2)
   // Right of the text column with the step count beside them; then without the steps; then (a very narrow pane)
   // reaching left under the jackdaw too: the stats come before the steps.
   for (const k of [lead + keep, lead, 0]) for (const v of variants) {
-    const w = textWidth(v, 11) * SAFE
+    const w = numWidth(v, 11) * SAFE
     if (w <= R0 - k) return { text: v, size: 11, w }
   }
   const last = variants[variants.length - 1] as string
   const size = fitSize(last, R0, 11, 7)
-  return { text: last, size, w: textWidth(last, size) * SAFE }
+  return { text: last, size, w: numWidth(last, size) * SAFE }
 }
 
 /** The plan title and three tiles: cost, tokens, time (mockup `layoutA`'s head). */
@@ -577,16 +582,25 @@ export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWor
   let b = `<text class="t" x="0" y="15" font-size="14" font-weight="600">${esc(title)}</text>`
   if (more) b += `<text class="s" x="${W}" y="15" font-size="11" text-anchor="end">${esc(more)}</text>`
   const gap = 6
-  const tw = (W - 2 * gap) / 3
+  const room = W - 2 * gap
+  const pad = room / 3 < 60 ? 5 : room / 3 < 80 ? 6 : 9
   const tiles: [string, string][] = [[L.cost, str(H.cost)], [L.tokens, str(H.tokens).split(' ')[0] ?? ''], [L.time, str(H.time)]]
+  // Equal tiles while every value fits at full size. In a narrower pane each tile gets the share its text needs (a long
+  // time more than a short cost), and what still does not fit shrinks, all three values alike, rather than being cut.
+  const needs = tiles.map(([k, v]) => Math.max(textWidth(k, 11), numWidth(v, 15), 1) * SAFE)
+  const isEqual = needs.every(n => n + 2 * pad <= room / 3)
+  const sum = needs.reduce((a, n) => a + n, 0)
+  const inner = needs.map(n => isEqual ? room / 3 - 2 * pad : (room - 6 * pad) * n / sum)
+  const vs = Math.min(...tiles.map(([, v], i) => fitSize(v, inner[i] as number, 15, 7)))
+  const ks = Math.min(...tiles.map(([k], i) => fitSize(k, inner[i] as number, 11, 7)))
+  let left = 0
   tiles.forEach(([k, v], i) => {
-    const x = Math.round(i * (tw + gap))
-    // A narrow tile shrinks its value rather than cutting it.
-    const pad = tw < 80 ? 6 : 9
-    const ks = fitSize(k, tw - 2 * pad, 11, 9), vs = fitSize(v, tw - 2 * pad, 15, 9)
-    b += `<rect class="tile" x="${x}" y="26" width="${Math.round(tw)}" height="40" rx="8"/>` +
-      `<text class="s" x="${x + pad}" y="42" font-size="${ks}">${esc(fitText(k, ks, tw - 2 * pad))}</text>` +
-      `<text class="t" x="${x + pad}" y="59" font-size="${vs}" font-weight="600">${esc(fitText(v, vs, (tw - 2 * pad) * 1.15))}</text>`
+    const iw = inner[i] as number
+    const x = Math.round(left), x1 = Math.round(left + iw + 2 * pad)
+    left += iw + 2 * pad + gap
+    b += `<rect class="tile" x="${x}" y="26" width="${x1 - x}" height="40" rx="8"/>` +
+      `<text class="s" x="${x + pad}" y="42" font-size="${ks}">${esc(fitText(k, ks, iw))}</text>` +
+      `<text class="t" x="${x + pad}" y="59" font-size="${vs}" font-weight="600">${esc(fitText(v, vs, iw))}</text>`
   })
   return svg(W, PANE_HEAD_H, ctx(0, false), ['t', 's', 'tile'], b)
 }
@@ -704,8 +718,8 @@ export function timelineSvg(view: TimelineView, width: number): string {
   for (const t of ticksOf(span, clamp(Math.floor(plotW / 64), 2, 6))) {
     const x = x0 + xOf(t.at)
     // Centred on its number; the unit follows it, unless the edge is near.
-    const numW = textWidth(t.label.split(' ')[0] ?? '', 10.5)
-    const tx = Math.round(Math.min(x - numW / 2, W - textWidth(t.label, 10.5) * SAFE) * 2) / 2
+    const numW = numWidth(t.label.split(' ')[0] ?? '', 10.5)
+    const tx = Math.round(Math.min(x - numW / 2, W - numWidth(t.label, 10.5) * SAFE) * 2) / 2
     b += `<path class="ln" d="M${x + 0.5} ${TIME_AXIS_H - 2}V${H - TIME_FOOT + 2}"/><text class="s" x="${tx}" y="13" font-size="10.5">${t.label}</text>`
   }
 

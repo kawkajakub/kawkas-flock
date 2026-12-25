@@ -131,6 +131,8 @@ claude plugin validate .
 ```
 
 ## Version history
+- 0.5.2 (25.12.2026) — in a narrow pane the time with hours (1:02:15) no longer runs out of its frame, nor does a long
+  cost. The three frames at the top share the width by what each has to show.
 - 0.5.1 (20.12.2026) — fixes. An agent still working when a new plan begins stays in the list when it ends, also when
   it fails. An agent resumed under a later plan keeps its costume, tokens and cost. Agents started after a plan was
   finished no longer show under its title and 100%. The time leaves out breaks: in a row those of the agent, at the top
