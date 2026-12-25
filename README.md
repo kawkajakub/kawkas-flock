@@ -132,7 +132,8 @@ claude plugin validate .
 
 ## Version history
 - 0.5.2 (25.12.2026) — in a narrow pane the time with hours (1:02:15) no longer runs out of its frame, nor does a long
-  cost. The label and the number shrink together, in the same proportion, and the number sits closer to its label.
+  cost. The label and the number shrink together and the number sits closer to its label. The step count of an
+  agent keeps clear of its other numbers.
 - 0.5.1 (20.12.2026) — fixes. An agent still working when a new plan begins stays in the list when it ends, also when
   it fails. An agent resumed under a later plan keeps its costume, tokens and cost. Agents started after a plan was
   finished no longer show under its title and 100%. The time leaves out breaks: in a row those of the agent, at the top

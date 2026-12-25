@@ -44,7 +44,7 @@ const textWidth = (s: string, size: number): number =>
 // The same for text made mostly of numbers. FONT sets tabular digits, so a '1' is as wide as an '8'; these widths are
 // measured ones (San Francisco, the system font on a Mac).
 const numWidth = (s: string, size: number): number =>
-  [...s].reduce((w, ch) => w + (/[\d$≈]/.test(ch) ? size * 0.64 : /[M%]/.test(ch) ? size * 0.9 : textWidth(ch, size)), 0)
+  [...s].reduce((w, ch) => w + (/[\d$≈]/.test(ch) ? size * 0.64 : /[M%]/.test(ch) ? size * 0.9 : /[·/]/.test(ch) ? size * 0.32 : textWidth(ch, size)), 0)
 
 const fitText = (s: string, size: number, maxW: number): string => {
   if (textWidth(s, size) <= maxW) return s
@@ -531,6 +531,8 @@ const words = (v: unknown): PaneWords => {
 
 /** The widths are estimates: what must not be cut is measured this much wider. */
 const SAFE = 1.1
+/** A row's stats are regular text of known characters, whose widths are measured: they need less on top. */
+const ROW_SAFE = 1.02
 
 /** The largest font size from `max` down to `min` at which `s` fits `room`; `min` when none does. */
 const fitSize = (s: string, room: number, max: number, min: number): number => {
@@ -563,7 +565,7 @@ export function paneStats(row: RowView | Record<string, unknown>, labels: PaneWo
   // Right of the text column with the step count beside them; then without the steps; then (a very narrow pane)
   // reaching left under the jackdaw too: the stats come before the steps.
   for (const k of [lead + keep, lead, 0]) for (const v of variants) {
-    const w = numWidth(v, 11) * SAFE
+    const w = numWidth(v, 11) * ROW_SAFE
     if (w <= R0 - k) return { text: v, size: 11, w }
   }
   const last = variants[variants.length - 1] as string
@@ -581,8 +583,8 @@ export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWor
   const title = fitText(str(H.title), 14, W - (more ? textWidth(more, 11) + 12 : 0))
   let b = `<text class="t" x="0" y="15" font-size="14" font-weight="600">${esc(title)}</text>`
   if (more) b += `<text class="s" x="${W}" y="15" font-size="11" text-anchor="end">${esc(more)}</text>`
-  // Three equal tiles. In a narrow pane the text shrinks as one, label and value in the same proportion and all three
-  // tiles alike, and stays centred in the tile's height, so the value moves up towards its label.
+  // Three equal tiles. In a narrow pane the text shrinks as one, label and value in the same proportion (the label to
+  // 7 px at the least) and all three tiles alike, and stays centred in the tile's height, so the value moves up towards its label.
   const gap = W < 200 ? 4 : 6
   const tw = (W - 2 * gap) / 3
   const pad = tw < 60 ? 4 : tw < 80 ? 6 : 9
@@ -650,7 +652,7 @@ export function paneRowSvg(row: RowView, width: number, at: number, labels: Pane
   let stepS = fitText(step, 11, stepRoom)
   // A cut that eats into the count itself ('3/…') shows the bare count instead, when it fits.
   if (stepS.endsWith(' · …')) stepS = str(R.steps)
-  if (stepS !== step && !stepS.startsWith(str(R.steps))) stepS = textWidth(str(R.steps), 11) <= stepRoom ? str(R.steps) : ''
+  if (stepS !== step && !stepS.startsWith(str(R.steps))) stepS = numWidth(str(R.steps), 11) <= stepRoom ? str(R.steps) : ''
   if (stepS) b += `<text class="t" x="${tx}" y="50" font-size="11">${esc(stepS)}</text>`
   b += `<text class="s" x="${W}" y="50" font-size="${st.size}" text-anchor="end">${esc(st.text)}</text>`
 

@@ -304,6 +304,16 @@ test('pane: no header value leaves its tile, hours included', () => {
       }
 })
 
+test('pane: a narrow row keeps its step count while there is room, and never under the stats', () => {
+  const at = (w: number, over: Partial<RowView>) => paneRowSvg(row('pirat', 'running', { steps: '3/5', note: '', ...over }), w, AT, WORDS)
+  expect(at(200, { ctxPct: 34, tokens: '120k', time: '2:15' })).toContain('>3/5<')
+  expect(at(236, { ctxPct: 100, tokens: '41.2M', time: '12:34:56' })).toContain('>3/5<')
+  // No width in between loses it either.
+  for (let w = 200; w <= 460; w++) expect(at(w, { ctxPct: 7, tokens: '412k', time: '0:48' })).toContain('>3/5')
+  // The '1's are as wide as other digits: here the count used to run into the stats.
+  expect(at(182, { ctxPct: 11, tokens: '111k', time: '11:11' }).includes('>3/5<')).toBe(false)
+})
+
 test('grid: tiles cover the height in pieces the engine accepts', () => {
   for (const h of [0, 1, 300, 4096, 4097, 10_000]) {
     const t = gridTiles(h)
