@@ -581,26 +581,25 @@ export function paneHeaderSvg(header: HeaderView, width: number, labels: PaneWor
   const title = fitText(str(H.title), 14, W - (more ? textWidth(more, 11) + 12 : 0))
   let b = `<text class="t" x="0" y="15" font-size="14" font-weight="600">${esc(title)}</text>`
   if (more) b += `<text class="s" x="${W}" y="15" font-size="11" text-anchor="end">${esc(more)}</text>`
-  const gap = 6
-  const room = W - 2 * gap
-  const pad = room / 3 < 60 ? 5 : room / 3 < 80 ? 6 : 9
+  // Three equal tiles. In a narrow pane the text shrinks as one, label and value in the same proportion and all three
+  // tiles alike, and stays centred in the tile's height, so the value moves up towards its label.
+  const gap = W < 200 ? 4 : 6
+  const tw = (W - 2 * gap) / 3
+  const pad = tw < 60 ? 4 : tw < 80 ? 6 : 9
+  const inner = tw - 2 * pad
   const tiles: [string, string][] = [[L.cost, str(H.cost)], [L.tokens, str(H.tokens).split(' ')[0] ?? ''], [L.time, str(H.time)]]
-  // Equal tiles while every value fits at full size. In a narrower pane each tile gets the share its text needs (a long
-  // time more than a short cost), and what still does not fit shrinks, all three values alike, rather than being cut.
-  const needs = tiles.map(([k, v]) => Math.max(textWidth(k, 11), numWidth(v, 15), 1) * SAFE)
-  const isEqual = needs.every(n => n + 2 * pad <= room / 3)
-  const sum = needs.reduce((a, n) => a + n, 0)
-  const inner = needs.map(n => isEqual ? room / 3 - 2 * pad : (room - 6 * pad) * n / sum)
-  const vs = Math.min(...tiles.map(([, v], i) => fitSize(v, inner[i] as number, 15, 7)))
-  const ks = Math.min(...tiles.map(([k], i) => fitSize(k, inner[i] as number, 11, 7)))
-  let left = 0
+  const vs = Math.min(...tiles.map(([, v]) => fitSize(v, inner, 15, 7)))
+  const ks = Math.min(Math.max(7, Math.round(vs * 11 / 15 * 2) / 2), ...tiles.map(([k]) => fitSize(k, inner, 11, 7)))
+  // Capitals and digits are about 0.71 of the font size tall; 6.4 px between the lines at full size, 5 at the least.
+  const space = Math.max(5, 6.4 * vs / 15)
+  const top = 26 + (40 - (ks + vs) * 0.71 - space) / 2
+  const ky = Math.round((top + ks * 0.71) * 2) / 2
+  const vy = Math.round((top + (ks + vs) * 0.71 + space) * 2) / 2
   tiles.forEach(([k, v], i) => {
-    const iw = inner[i] as number
-    const x = Math.round(left), x1 = Math.round(left + iw + 2 * pad)
-    left += iw + 2 * pad + gap
-    b += `<rect class="tile" x="${x}" y="26" width="${x1 - x}" height="40" rx="8"/>` +
-      `<text class="s" x="${x + pad}" y="42" font-size="${ks}">${esc(fitText(k, ks, iw))}</text>` +
-      `<text class="t" x="${x + pad}" y="59" font-size="${vs}" font-weight="600">${esc(fitText(v, vs, iw))}</text>`
+    const x = Math.round(i * (tw + gap))
+    b += `<rect class="tile" x="${x}" y="26" width="${Math.round(tw)}" height="40" rx="8"/>` +
+      `<text class="s" x="${x + pad}" y="${ky}" font-size="${ks}">${esc(fitText(k, ks, inner))}</text>` +
+      `<text class="t" x="${x + pad}" y="${vy}" font-size="${vs}" font-weight="600">${esc(fitText(v, vs, inner))}</text>`
   })
   return svg(W, PANE_HEAD_H, ctx(0, false), ['t', 's', 'tile'], b)
 }

@@ -293,7 +293,7 @@ test('pane: no header value leaves its tile, hours included', () => {
       for (const [cost, tokens] of [['≈$0.42', '120k'], ['≈$123.45', '41.2M']] as const) {
         const s = paneHeaderSvg({ title: 'Odcinek 3', cost, tokens: `${tokens} tokenów`, time, hiddenRows: 0 }, w, WORDS)
         const tiles = [...s.matchAll(/<rect class="tile" x="(\d+)" y="26" width="(\d+)"/g)].map(m => [Number(m[1]), Number(m[2])] as const)
-        const values = [...s.matchAll(/x="(\d+)" y="59" font-size="([\d.]+)" font-weight="600">([^<]*)</g)]
+        const values = [...s.matchAll(/x="(\d+)" y="(?!15")[\d.]+" font-size="([\d.]+)" font-weight="600">([^<]*)</g)]
         expect(values.map(m => m[3])).toEqual([cost, tokens, time])
         expect(tiles.length).toBe(3)
         tiles.forEach(([x, tw], i) => {
